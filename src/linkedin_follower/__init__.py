@@ -1,7 +1,7 @@
 import os, asyncio
 from dotenv import load_dotenv
 
-from linkedin_follower import hatz, Enrich, setup
+from linkedin_follower import hatz, Enrich, setup, browser_driver, search_scraper
 
 load_dotenv()
 HATZ_API_URL = "https://ai.hatz.ai/v1/chat/completions"
@@ -16,7 +16,9 @@ SUCEED_LIST = "./data/suceedlist.csv"
 
 def main() -> None:
     adapter: hatz.HatzAdapter = hatz.HatzAdapter(HATZ_API_URL, HATZ_API_KEY, HATZ_MODEL)
-    enrich: Enrich.Enrichinator = Enrich.Enrichinator(adapter, ORG_NAME, SKIP_COL, BREAK_NAME, SUCEED_LIST)
+    scraper: search_scraper.SearchScraper = search_scraper.SearchScraper()
+    browser: browser_driver.BrowserDriver = browser_driver.BrowserDriver(adapter, SUCEED_LIST)
+    enrich: Enrich.Enrichinator = Enrich.Enrichinator(adapter, scraper, browser, ORG_NAME, SKIP_COL, BREAK_NAME, SUCEED_LIST)
     print("Hello from linkedin-follower!")
     if not os.path.exists('./data'):
         print("Looks like the program hasn't been run before.")
