@@ -43,7 +43,9 @@ class BrowserDriver:
         browser = None
         print("Launching local Chrome browser...", flush=True)
         try:
-            browser = await local_browser.launch(headless=False, user_data_dir="./data/chrome_profile")
+            profile_dir = Path("./data/chrome_profile")
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            browser = await local_browser.launch(headless=False, user_data_dir=str(profile_dir))
         except Exception as e:
             print(f"Failed to launch Chrome: {e}", flush=True)
             if stop_event:
@@ -151,15 +153,16 @@ class BrowserDriver:
             return success_list
 
     def suceedlist_exists(self):
-        if Path(self.suceed_list).exists(): return True
-        else: return False
+        return Path(self.suceed_list).exists()
 
     def write_succeeded(self, names):
-        mode = None
-        if(self.suceedlist_exists()): mode = "a"
-        else: mode = "w"
-
-        with open(Path(self.suceed_list), mode, newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            for item in names:
-                writer.writerow([item])
+        target_path = Path(self.suceed_list)
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "a" if target_path.exists() else "w"
+            with open(target_path, mode, newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                for item in names:
+                    writer.writerow([item])
+        except Exception as e:
+            print(f"Error writing to succeed list ({target_path}): {e}")

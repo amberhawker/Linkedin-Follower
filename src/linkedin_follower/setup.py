@@ -1,8 +1,10 @@
+from pathlib import Path
 from stagehand import Stagehand, local_browser
 import asyncio
 
 async def launch_browser():
     print("Launching browser...")
+    Path("./data/chrome_profile").mkdir(parents=True, exist_ok=True)
     browser = await local_browser.launch(headless=False, user_data_dir="./data/chrome_profile")
     stagehand = await Stagehand.create(
         browser=browser
@@ -14,7 +16,7 @@ async def launch_browser():
 
     print("Press enter when you've successfully logged in:")
     input()
-    browser.close()
+    await browser.close()
 
 if __name__ == "__main__":
     asyncio.run(launch_browser())

@@ -15,6 +15,13 @@ BREAK_NAME = "Data Confidence"
 SUCEED_LIST = "./data/suceedlist.csv"
 
 def main() -> None:
+    if not HATZ_API_KEY or not HATZ_API_KEY.strip():
+        print("Error: HATZ_API_KEY is not set or is empty.")
+        print("Please configure HATZ_API_KEY in your .env file or environment variables before running.")
+        return
+
+    os.makedirs("./data", exist_ok=True)
+
     adapter: hatz.HatzAdapter = hatz.HatzAdapter(HATZ_API_URL, HATZ_API_KEY, HATZ_MODEL)
     scraper: search_scraper.SearchScraper = search_scraper.SearchScraper()
     browser: browser_driver.BrowserDriver = browser_driver.BrowserDriver(adapter, SUCEED_LIST)

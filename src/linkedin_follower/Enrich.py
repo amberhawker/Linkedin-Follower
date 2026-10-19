@@ -25,11 +25,34 @@ class Enrichinator:
 
 
     def import_data(self):
-        unenriched = pd.read_excel("data/unenriched.xlsx")
+        excel_path = Path("data/unenriched.xlsx")
+        if not excel_path.exists():
+            print(f"Error: Required spreadsheet '{excel_path}' does not exist.")
+            print("Please create the 'data' folder and place 'unenriched.xlsx' inside it before running.")
+            return None
+
+        try:
+            unenriched = pd.read_excel(excel_path)
+        except Exception as e:
+            print(f"Error reading Excel file '{excel_path}': {e}")
+            return None
+
+        if unenriched.empty:
+            print(f"Warning: Excel file '{excel_path}' is empty.")
+            return defaultdict(set)
+
+        if self.org_name not in unenriched.columns:
+            print(f"Error: Required organization column '{self.org_name}' not found in '{excel_path}'.")
+            print(f"Available columns: {list(unenriched.columns)}")
+            return None
+
         dataset = defaultdict(set) # form of: {"company": (unique1, unique2, unique3), ...}
         for idx, row in unenriched.iterrows():
-
             org = row[self.org_name]
+            if pd.isna(org) or not str(org).strip():
+                continue
+
+            org_str = str(org).strip()
 
             for colname, val in row.items():
                 if colname == self.org_name: continue
@@ -37,18 +60,21 @@ class Enrichinator:
                 if colname == self.break_name: break
                 
                 name = row[colname]
+                if pd.isna(name):
+                    continue
 
                 names = str.split(str(name), ",")
                 for nayme in names:
                     substr = str.partition(str(nayme), "(")
-                    nayme = substr[0]
+                    nayme = substr[0].strip()
 
-                    if "not" in str(nayme).lower(): continue
-                    if ")" in str(nayme): continue
-                    if "-" in str(nayme): continue
-                    if "nan" == str(nayme): continue
+                    if "not" in nayme.lower(): continue
+                    if ")" in nayme: continue
+                    if "-" in nayme: continue
+                    if "nan" == nayme.lower(): continue
+                    if not nayme: continue
 
-                    dataset[org].add(nayme.strip())
+                    dataset[org_str].add(nayme)
         return dataset
 
     def get_finished_names(self):
@@ -56,11 +82,14 @@ class Enrichinator:
         path = Path(self.suceed_list)
         if not path.exists():
             return names
-        with open(path, "r", newline="", encoding="utf-8") as f:
-            reader = csv.reader(f)
-            for row in reader:
-                if row:
-                    names.append(row[0])
+        try:
+            with open(path, "r", newline="", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    if row:
+                        names.append(row[0])
+        except Exception as e:
+            print(f"Warning: Could not read finished names from {path}: {e}")
         return names
 
     def build_queries(self, excel):
@@ -77,16 +106,32 @@ class Enrichinator:
                 dataset[org].append([name, f'linkedin {name} {org}'])
         return dataset # List of queries
 
+    def _load_cache(self) -> dict:
+        file = Path("./data/urlcache.json")
+        if not file.exists():
+            return {}
+        try:
+            content = file.read_text(encoding="utf-8").strip()
+            if not content:
+                return {}
+            data = json.loads(content)
+            return data if isinstance(data, dict) else {}
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"Warning: Corrupt or unreadable cache file ({file}): {e}. Starting with empty cache.")
+            return {}
+
     def cache_result(self, url, name):
         file = Path("./data/urlcache.json")
-        cache = json.loads(file.read_text()) if file.exists() else {}
-        cache[url] = name
-        file.write_text(json.dumps(cache, indent=2))
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            cache = self._load_cache()
+            cache[url] = name
+            file.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+        except Exception as e:
+            print(f"Warning: Failed to write URL cache ({file}): {e}")
 
     def check_cache(self, name):
-        file = Path("./data/urlcache.json")
-        cache = json.loads(file.read_text()) if file.exists() else {} #url: name
-
+        cache = self._load_cache()
         inverted = {v: k for k, v in cache.items()} # name: url
         return inverted.get(name)
 
@@ -139,6 +184,12 @@ class Enrichinator:
 
     async def run_parallel(self) -> list:
         excel = self.import_data()
+        if excel is None:
+            print("Enrichment aborted due to spreadsheet errors.")
+            return []
+        if not excel:
+            print("No valid organizations or names found to enrich.")
+            return []
         print("Data imported from sheet.")
 
         queries = self.build_queries(excel) # Returns: {"company": [[name, query], []]...}
