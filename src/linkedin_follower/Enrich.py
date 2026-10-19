@@ -1,9 +1,8 @@
 import time, random, os, csv, asyncio, json, uuid, re
-
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Dict
 from collections import defaultdict
-import requests as re
+import requests as rq
 
 import pandas as pd
 from ddgs import DDGS
@@ -54,24 +53,27 @@ class Enrichinator:
 
     def get_finished_names(self):
         names = []
-        with open(Path(self.suceed_list), "r", newline="", encoding="utf-8") as f:
+        path = Path(self.suceed_list)
+        if not path.exists():
+            return names
+        with open(path, "r", newline="", encoding="utf-8") as f:
             reader = csv.reader(f)
             for row in reader:
-                names.append(row[0])
+                if row:
+                    names.append(row[0])
         return names
 
     def build_queries(self, excel):
         # form of: {"company": [[name, query], []]...}
         dataset = defaultdict(list)
         for org in excel.keys():
-            names = excel[org]
+            names = list(excel[org])
             done_names = self.get_finished_names()
             for done_name in done_names:
                 if done_name in names:
                     print(f"Removed '{done_name}' from list of users to search for")
                     excel[org].discard(done_name)
-            for name in names:
-                #dataset[org].append([name, f'site:linkedin.com/in/ "{name}" {org}'])
+            for name in excel[org]:
                 dataset[org].append([name, f'linkedin {name} {org}'])
         return dataset # List of queries
 
@@ -87,46 +89,81 @@ class Enrichinator:
 
         inverted = {v: k for k, v in cache.items()} # name: url
         return inverted.get(name)
-        
-        return None
-        
-    def main(self) -> None:
+
+    async def search_worker(self, queries: dict, queue: asyncio.Queue, stop_event: asyncio.Event) -> None:
+        try:
+            for org, people in queries.items():
+                if stop_event.is_set():
+                    print("Stop event detected in search worker, exiting.")
+                    break
+                for guy in people:
+                    if stop_event.is_set():
+                        print("Stop event detected in search worker, exiting.")
+                        break
+                    name = guy[0]
+                    query = guy[1]
+
+                    finished_names = self.get_finished_names()
+                    if name in finished_names:
+                        print(f"Skipping: {name}, since it's already been done.")
+                        continue
+
+                    cache_url = self.check_cache(name)
+                    if cache_url:
+                        print(f"HIT cache for: {name}")
+                        await queue.put((cache_url, name))
+                    else:
+                        print(f"MISS cache for: {name}")
+                        options = await asyncio.to_thread(self.engine.search_profile, query, stop_event.is_set)
+                        if stop_event.is_set():
+                            break
+                        if not options:
+                            print(f"No profile search results for: {name}")
+                            continue
+
+                        chosen_url = await asyncio.to_thread(self.hatz.chud_ai, options, name, org)
+                        if stop_event.is_set():
+                            break
+
+                        if chosen_url and re.search(r"linkedin\.com/in/", chosen_url, re.IGNORECASE):
+                            print(f"Selected URL for {name}: {chosen_url}")
+                            await asyncio.to_thread(self.cache_result, chosen_url, name)
+                            await queue.put((chosen_url, name))
+                        else:
+                            print(f"No valid LinkedIn profile URL chosen for: {name}")
+        except Exception as e:
+            print(f"Search worker encountered an error: {e}")
+        finally:
+            print("Search worker completed, sending completion signal.")
+            await queue.put(None)
+
+    async def run_parallel(self) -> list:
         excel = self.import_data()
         print("Data imported from sheet.")
 
         queries = self.build_queries(excel) # Returns: {"company": [[name, query], []]...}
         print("Built queries.")
 
-        results = {}
-        chosen_urls = {} # {url: name}
-        finished_names = self.get_finished_names()
-        for org in queries.keys():
-            for guy in queries[org]:
-                name = guy[0]
-                if name in finished_names:
-                    print(f"Skipping: {name}, since it's already been done.")
-                    continue
-                query = guy[1]
-                cache_url = self.check_cache(name)
-                if cache_url:
-                    print(f"HIT cache for: {name}")
-                    chosen_urls[cache_url] = name
-                else:
-                    print(f"MISS cache for: {name}")
-                    options = self.engine.search_profile(query)
-                    chosen_url = self.hatz.chud_ai(options)
-                    if chosen_url:
-                        chosen_urls[chosen_url] = name
-                        self.cache_result(chosen_url, name)
-                    else:
-                        chosen_urls[str(uuid.uuid4())] = name
+        queue = asyncio.Queue()
+        stop_event = asyncio.Event()
 
-        connected = asyncio.run(self.browser.browser_time(chosen_urls)) # returns list of urls
+        search_task = asyncio.create_task(self.search_worker(queries, queue, stop_event))
+        browser_task = asyncio.create_task(self.browser.browser_time(queue, stop_event))
+
+        results = await asyncio.gather(search_task, browser_task, return_exceptions=True)
+
+        browser_result = results[1]
+        if isinstance(browser_result, Exception):
+            print(f"Browser task encountered an exception: {browser_result}")
+            connected = []
+        else:
+            connected = browser_result or []
+
         print(f"Succeeded on: {connected}")
         if not connected:
             print("No further connections completed on this run.")
-        for url in connected:
-            if url in chosen_urls:
-                print(f"Removing {url} from the search")
-                chosen_urls.pop(url)
         print(connected)
+        return connected
+
+    def main(self) -> None:
+        asyncio.run(self.run_parallel())
