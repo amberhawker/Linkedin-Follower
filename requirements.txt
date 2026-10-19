@@ -1,5 +1,5 @@
 # Core browser automation
-stagehand>=4.1.0
+stagehand==4.1.0
 
 # AI & LLM integration
 openai>=1.0.0

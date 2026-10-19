@@ -5,7 +5,8 @@ import asyncio
 async def launch_browser():
     print("Launching browser...")
     Path("./data/chrome_profile").mkdir(parents=True, exist_ok=True)
-    browser = await local_browser.launch(headless=False, user_data_dir="./data/chrome_profile")
+    profile_dir = Path("./data/chrome_profile").resolve()
+    browser = await local_browser.launch(headless=False, user_data_dir=str(profile_dir))
     stagehand = await Stagehand.create(
         browser=browser
     )

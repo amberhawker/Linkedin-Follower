@@ -43,8 +43,7 @@ class BrowserDriver:
         browser = None
         print("Launching local Chrome browser...", flush=True)
         try:
-            profile_dir = Path("./data/chrome_profile")
-            profile_dir.mkdir(parents=True, exist_ok=True)
+            profile_dir = Path("./data/chrome_profile").resolve()
             browser = await local_browser.launch(headless=False, user_data_dir=str(profile_dir))
         except Exception as e:
             print(f"Failed to launch Chrome: {e}", flush=True)
