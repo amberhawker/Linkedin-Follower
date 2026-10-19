@@ -1,0 +1,17 @@
+# Core browser automation
+stagehand>=4.1.0
+
+# AI & LLM integration
+openai>=1.0.0
+
+# Search & web scraping
+ddgs>=9.16.0
+requests>=2.31.0
+
+# Data processing & Excel handling
+pandas>=2.0.0
+openpyxl>=3.1.0
+
+# Data validation & environment configuration
+pydantic>=2.10.0
+python-dotenv>=1.0.0
