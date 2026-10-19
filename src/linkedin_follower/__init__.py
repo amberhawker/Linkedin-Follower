@@ -27,11 +27,11 @@ def main() -> None:
     browser: browser_driver.BrowserDriver = browser_driver.BrowserDriver(adapter, SUCEED_LIST)
     enrich: Enrich.Enrichinator = Enrich.Enrichinator(adapter, scraper, browser, ORG_NAME, SKIP_COL, BREAK_NAME, SUCEED_LIST)
     print("Hello from linkedin-follower!")
-    if not os.path.exists('./data'):
+    if not os.path.exists('./data/chrome_profile'):
         print("Looks like the program hasn't been run before.")
         print("Setup = Y, Skip = N. Make sure to press enter to submit.")
         choice: str = input()
-        if(choice.lower() == "n"):
+        if(choice.lower() == "y"):
             print("Alright! Let's get going!")
             asyncio.run(setup.launch_browser())
         else:

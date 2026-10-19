@@ -1,4 +1,4 @@
 git pull
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install --upgrade -r requirements.txt
 python run.py
