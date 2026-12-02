@@ -25,21 +25,25 @@ function pretty(value) {
 }
 
 function render() {
+    byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
+    byId('run-platform').textContent = run?.options.platform ?? '—';
+    byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
+    byId('run-state').textContent = run ? pretty(run.state) : 'Idle';
     byId('summary').textContent = run
-        ? `${pretty(run.state)} · ${run.people} people · ${run.completed} completed` +
+        ? `Total · ${run.people} people · ${run.completed} done` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
-        : 'No run selected.';
+        : 'Total · 0 people · 0 done';
     byId('start').disabled = pending || dirty || active !== null || run?.state !== 'ready';
     byId('stop').disabled = pending || active === null || run?.id !== active || run.state !== 'running';
     byId('export').hidden = !run || run.state === 'ready';
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
-    byId('mode').textContent = control ? 'You have control' : 'View only';
+    byId('mode').textContent = control ? 'Control active' : 'View only';
     byId('control').disabled = !login || !frame;
     byId('control').textContent = control ? 'Release control' : 'Take control';
     byId('control').setAttribute('aria-pressed', String(control));
     byId('recheck').disabled = !login;
     byId('login-status').hidden = !login;
-    byId('login-status').textContent = login ? `Sign in to ${login} in Chrome, then recheck.` : '';
+    byId('login-status').textContent = login ? `${login} login required` : '';
 }
 
 function appendLog(message) {

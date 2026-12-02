@@ -39,9 +39,9 @@ def page(title, content):
 
 
 def login_page(failed=False):
-    warning = '<p role="alert">That password did not match.</p>' if failed else ""
-    response = page("Sign in", f"""<main class="login"><p class="eyebrow">FOLLOWER / CONTROL PANEL</p>
-        <h1>Sign in to Follower</h1><p>Manage the worker and Chrome on this machine.</p>{warning}
+    warning = '<p role="alert">Wrong password.</p>' if failed else ""
+    response = page("Sign in", f"""<main class="login">
+        <header class="lcd"><h1>Follower</h1><span>Locked</span></header>{warning}
         <form method="post" action="/login"><label>Password
         <input name="password" type="password" autocomplete="current-password" required autofocus></label>
         <button>Sign in</button></form></main>""")
@@ -52,28 +52,29 @@ def login_page(failed=False):
 def dashboard(default_platform):
     platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
                         f'{platform.name}</option>' for key, platform in PLATFORMS.items())
-    return page("Dashboard", f"""<main><header><p class="eyebrow">FOLLOWER / CONTROL PANEL</p>
-        <h1>Outreach dashboard</h1><p>Upload a workbook and watch the run on this machine.</p></header>
-        <div class="layout"><section><h2>Set up a run</h2>
+    return page("Dashboard", f"""<main><header class="lcd">
+        <h1>Follower</h1><div class="readout" role="status"><span id="run-code">Run —</span>
+        <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
+        <div class="layout"><section><h2>Setup</h2>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Organization column <input name="organization_column" value="Organization" required></label>
         <label>Skip columns (comma-separated) <input name="skip_columns" value="Phone"></label>
         <label>Stop at column <input name="stop_column" value="Data Confidence"></label>
-        <div class="actions"><button>Validate workbook</button><button type="button" id="start" disabled>Start</button>
+        <div class="actions register-keys"><button id="validate">Validate</button><button type="button" id="start" disabled>Start</button>
         <button type="button" id="stop" disabled>Stop</button></div></form>
         <p id="notice" role="status"></p>
-        <h2>Run history</h2><label>View a run <select id="history"><option value="">No run</option></select></label>
-        <a id="export" hidden>Export results CSV</a></section>
-        <section><div class="heading"><h2>Live Chrome</h2><span id="mode">View only</span></div>
+        <label>Run history <select id="history"><option value="">No run</option></select></label>
+        <a id="export" hidden>Export CSV</a></section>
+        <section class="display"><div class="heading"><h2>Live Chrome</h2><span id="mode">View only</span></div>
         <div id="screen"><canvas id="chrome" tabindex="0" hidden aria-label="Live Chrome view"></canvas>
-        <p id="placeholder">Chrome opens when the worker has a profile to visit.</p></div>
+        <p id="placeholder">Waiting for Chrome</p></div>
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
-        <button id="recheck" disabled>I'm logged in, recheck</button></div></section>
-        <section class="wide"><div class="heading"><h2>Profile status</h2><p id="summary" role="status">No run selected.</p></div>
+        <button id="recheck" disabled>Recheck login</button></div></section>
+        <section class="wide receipt"><h2>Profile receipt</h2>
         <div class="table"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
-        <tbody id="profiles"></tbody></table></div></section>
+        <tbody id="profiles"></tbody></table></div><footer id="summary">Total · 0 people · 0 done</footer></section>
         <section class="wide"><h2>Event log</h2><ol id="log"></ol></section></div></main>
         <script src="/dashboard.js" defer></script>""")
 
