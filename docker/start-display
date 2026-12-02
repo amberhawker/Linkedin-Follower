@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp &
+xvfb_pid=$!
+attempts=0
+until xdpyinfo >/dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    if ! kill -0 "$xvfb_pid" 2>/dev/null || [ "$attempts" -ge 50 ]; then
+        echo "Xvfb failed to start." >&2
+        kill "$xvfb_pid" 2>/dev/null || true
+        exit 1
+    fi
+    sleep 0.1
+done
+
+"$@" &
+app_pid=$!
+trap 'kill -TERM "$app_pid" 2>/dev/null || true' TERM INT
+status=0
+wait "$app_pid" || status=$?
+wait "$app_pid" 2>/dev/null || true
+kill "$xvfb_pid" 2>/dev/null || true
+wait "$xvfb_pid" || true
+exit "$status"
