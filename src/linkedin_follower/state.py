@@ -90,20 +90,15 @@ class RunState:
                 break
         return {}
 
-    def lookup(self, name: str, organization: str, *, allow_legacy: bool = False) -> str | None:
+    def lookup(self, name: str, organization: str) -> str | None:
+        if not organization.strip():
+            return None
         matches = [
             url for url, record in self.cache.items()
             if record["name"] == name and record.get("organization") == organization
         ]
         if len(matches) == 1:
             return matches[0]
-        if not matches and allow_legacy:
-            legacy = [
-                url for url, record in self.cache.items()
-                if record["name"] == name
-            ]
-            if len(legacy) == 1 and "organization" not in self.cache[legacy[0]]:
-                return legacy[0]
         return None
 
     def remember(self, url: str, name: str, organization: str) -> None:

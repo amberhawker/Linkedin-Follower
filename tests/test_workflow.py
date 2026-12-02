@@ -57,8 +57,10 @@ class TestProfiles(TestCase):
             state.load()
             self.assertEqual(state.completed, {TODD, other_amber})
             self.assertEqual(state.lookup("Amber", "New Org"), other_amber)
-            self.assertIsNone(state.lookup("Amber", "Unrelated Org", allow_legacy=True))
-            self.assertEqual(state.lookup("Todd", "Old Org", allow_legacy=True), TODD)
+            self.assertIsNone(state.lookup("Amber", "Unrelated Org"))
+            self.assertIsNone(state.lookup("Todd", "Old Org"))
+            state.remember(TODD, "Todd", "")
+            self.assertIsNone(state.lookup("Todd", ""))
 
     def test_workbook_columns(self):
         with TemporaryDirectory() as directory:
@@ -294,6 +296,29 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(runner.engine.search_profile.call_count, 1)
             self.assertEqual(runner.engine.search_profile.call_args.args[0], "linkedin Amber Sales")
             self.assertIs(runner.engine.search_profile.call_args.kwargs["platform"], LINKEDIN)
+
+    async def test_instagram_search_skips_linkedin_namesakes(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock()
+            runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            linkedin = runner.state
+            linkedin.cache_path.write_text(json.dumps({
+                TODD: "Todd",
+                AMBER: {"name": "Amber", "organization": "Other Org"},
+            }), encoding="utf-8")
+            runner.state = linkedin.for_platform(INSTAGRAM)
+            runner.platform = INSTAGRAM
+            runner.engine.search_profile.return_value = []
+
+            self.assertEqual(await runner.run_parallel(), RunResult())
+            calls = runner.engine.search_profile.call_args_list
+            self.assertEqual([call.args[0] for call in calls], [
+                INSTAGRAM.search_query("Todd", "Data Ops"),
+                INSTAGRAM.search_query("Amber", "Sales"),
+            ])
+            self.assertEqual([call.kwargs["platform"] for call in calls], [INSTAGRAM, INSTAGRAM])
+            self.open_platform.assert_not_awaited()
+            process.assert_not_awaited()
 
     async def test_login_checks_feed_not_presence_of_profile_dir(self):
         page = AsyncMock()
