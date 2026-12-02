@@ -12,31 +12,40 @@ logger = logging.getLogger(__name__)
 
 class BrowserDriver:
     def __init__(
-        self, hatz, *, profile_dir: Path = Path("data/chrome_profile"),
-        chrome_path: Path | None = None, headless: bool = False, login_timeout: float = 0,
-        platform: Platform = LINKEDIN,
+        self, hatz, *, chrome_path: Path | None = None, headless: bool = False, login_timeout: float = 0,
     ):
         self.hatz = hatz
-        self.profile_dir = profile_dir
         self.chrome_path = chrome_path
         self.headless = headless
         self.login_timeout = login_timeout
-        self.platform = platform
 
     @asynccontextmanager
-    async def session(self):
+    async def session(self, profile_dir: Path):
         logger.info("Opening Chrome.")
-        browser = await open_chrome(self.profile_dir, self.chrome_path, headless=self.headless)
+        browser = await open_chrome(profile_dir, self.chrome_path, headless=self.headless)
         try:
             stagehand = await Stagehand.create(browser=browser, model=self.hatz.hatz_llm_generate)
             try:
-                page = await initial_page(browser)
-                await ensure_login(page, browser.context, self.platform, self.login_timeout)
-                yield BrowserSession(stagehand, page, self.platform)
+                yield BrowserRuntime(browser, stagehand, self.login_timeout)
             finally:
                 await stagehand.close()
         finally:
             await browser.close()
+
+
+class BrowserRuntime:
+    def __init__(self, browser, stagehand, login_timeout: float):
+        self.browser = browser
+        self.stagehand = stagehand
+        self.login_timeout = login_timeout
+        self.opened_tab = False
+
+    async def open_platform(self, platform: Platform, *, allow_login_wait: bool):
+        context = self.browser.context
+        page = await context.new_page() if self.opened_tab else await initial_page(self.browser)
+        self.opened_tab = True
+        await ensure_login(page, context, platform, self.login_timeout if allow_login_wait else 0)
+        return BrowserSession(self.stagehand, page, platform)
 
 
 class BrowserSession:

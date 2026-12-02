@@ -61,8 +61,7 @@ def main(argv=None) -> int:
     platform = PLATFORMS[args.platform]
     state = RunState(args.state_dir, platform, profile_dir=args.profile_dir)
     browser = BrowserDriver(
-        adapter, profile_dir=state.profile_dir, platform=platform,
-        chrome_path=args.chrome_path, headless=args.headless,
+        adapter, chrome_path=args.chrome_path, headless=args.headless,
         login_timeout=0 if args.no_login_wait or args.headless else 300,
     )
     runner = Enrichinator(
@@ -86,7 +85,9 @@ def main(argv=None) -> int:
         return 1
     completed_count = len(result.completed_urls)
     if result.stop_reason == "platform_block":
-        logger.warning("%s stopped the run after %d completed profile(s).", platform.name, completed_count)
+        stopped_names = ", ".join(PLATFORMS[key].name for key in result.stopped_platforms)
+        logger.warning("Run finished with %d completed profile(s); stopped early on: %s.",
+                       completed_count, stopped_names or platform.name)
         return 3
     if result.stop_reason == "cancelled":
         logger.info("Run interrupted after %d completed profile(s).", completed_count)

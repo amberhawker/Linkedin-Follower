@@ -29,6 +29,11 @@ class RunState:
         self.cache: dict[str, dict[str, str]] = {}
         self.completed: set[str] = set()
 
+    def for_platform(self, platform: Platform) -> "RunState":
+        if platform.key == self.platform.key:
+            return self
+        return RunState(self.root, platform, profile_dir=self.profile_override)
+
     def load(self) -> None:
         self.cache.clear()
         self.completed.clear()

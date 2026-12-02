@@ -20,56 +20,56 @@ from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import LoginRequiredError, ensure_login
 from linkedin_follower.state import RunState
 
-ALICE = "https://www.linkedin.com/in/alice/"
-SAM = "https://www.linkedin.com/in/sam/"
-INSTAGRAM_ALICE = "https://www.instagram.com/alice/"
+TODD = "https://www.linkedin.com/in/todd/"
+AMBER = "https://www.linkedin.com/in/amber/"
+INSTAGRAM_TODD = "https://www.instagram.com/todd/"
 FEED_URL = LINKEDIN.login_url
 profile_url = LINKEDIN.profile_url
 
 
 class TestProfiles(TestCase):
     def test_url_identity(self):
-        self.assertEqual(profile_url("http://ca.linkedin.com/in/alice?trk=test#anchor"), ALICE)
-        for url in ("https://fake.test/linkedin.com/in/alice", "https://linkedin.com.fake.test/in/alice",
-                    "https://linkedin.com@fake.test/in/alice", "https://linkedin.com/in/alice/more"):
+        self.assertEqual(profile_url("http://ca.linkedin.com/in/todd?trk=test#anchor"), TODD)
+        for url in ("https://fake.test/linkedin.com/in/todd", "https://linkedin.com.fake.test/in/todd",
+                    "https://linkedin.com@fake.test/in/todd", "https://linkedin.com/in/todd/more"):
             self.assertIsNone(profile_url(url))
 
     def test_profile_url_canonicalizes_percent_encoding(self):
-        expected = "https://www.linkedin.com/in/jos%C3%A9/"
-        self.assertEqual(profile_url("https://www.linkedin.com/in/josé"), expected)
-        self.assertEqual(profile_url("https://www.linkedin.com/in/%6Aos%c3%a9/"), expected)
-        for slug in ("jose%2fother", "%2e%2e", "%ff", "jose%zz"):
+        expected = "https://www.linkedin.com/in/t%C3%B6dd/"
+        self.assertEqual(profile_url("https://www.linkedin.com/in/tödd"), expected)
+        self.assertEqual(profile_url("https://www.linkedin.com/in/%74%c3%b6dd/"), expected)
+        for slug in ("todd%2fother", "%2e%2e", "%ff", "todd%zz"):
             self.assertIsNone(profile_url(f"https://www.linkedin.com/in/{slug}/"))
 
     def test_legacy_and_new_state(self):
         with TemporaryDirectory() as directory:
             state = RunState(Path(directory))
             state.directory.mkdir()
-            state.cache_path.write_text(json.dumps({ALICE: "Alice", SAM: "Sam"}), encoding="utf-8")
-            (state.directory / "suceedlist.csv").write_text("Alice\nSam\nPat\n", encoding="utf-8")
-            other_sam = "https://www.linkedin.com/in/sam-at-other-org/"
-            pat = "https://www.linkedin.com/in/pat-at-new-org/"
+            state.cache_path.write_text(json.dumps({TODD: "Todd", AMBER: "Amber"}), encoding="utf-8")
+            (state.directory / "suceedlist.csv").write_text("Todd\nAmber\nAmber-Todd\n", encoding="utf-8")
+            other_amber = "https://www.linkedin.com/in/amber-at-other-org/"
+            unmatched = "https://www.linkedin.com/in/amber-todd-at-new-org/"
             state.load()
-            self.assertEqual(state.completed, {ALICE, SAM})
-            state.remember(other_sam, "Sam", "New Org")
-            state.remember(pat, "Pat", "New Org")
-            state.mark_completed(other_sam, "Sam")
+            self.assertEqual(state.completed, {TODD, AMBER})
+            state.remember(other_amber, "Amber", "New Org")
+            state.remember(unmatched, "Amber-Todd", "New Org")
+            state.mark_completed(other_amber, "Amber")
             state.load()
-            self.assertEqual(state.completed, {ALICE, other_sam})
-            self.assertEqual(state.lookup("Sam", "New Org"), other_sam)
-            self.assertIsNone(state.lookup("Sam", "Unrelated Org", allow_legacy=True))
-            self.assertEqual(state.lookup("Alice", "Old Org", allow_legacy=True), ALICE)
+            self.assertEqual(state.completed, {TODD, other_amber})
+            self.assertEqual(state.lookup("Amber", "New Org"), other_amber)
+            self.assertIsNone(state.lookup("Amber", "Unrelated Org", allow_legacy=True))
+            self.assertEqual(state.lookup("Todd", "Old Org", allow_legacy=True), TODD)
 
     def test_workbook_columns(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "input.xlsx"
             pd.DataFrame(
-                {"Company": ["Data Ops"], "Team": ["Anne-Marie Nott (lead), Anne-Marie Nott"],
+                {"Company": ["Data Ops"], "Team": ["Todd Nott-Amber (lead), Todd Nott-Amber"],
                  "Ignore": ["ignored"], "End": ["ended"], "Later": ["not read"]}
             ).to_excel(path, index=False)
             runner = Enrichinator(None, None, None, RunState(path.parent), input_path=path,
                                   org_name="Company", skip_cols=["Ignore"], break_name="End")
-            self.assertEqual(runner.import_data(), [Person("Anne-Marie Nott", "Data Ops")])
+            self.assertEqual(runner.import_data(), [Person("Todd Nott-Amber", "Data Ops")])
 
     def test_stop_column_accepts_inline_empty_value(self):
         self.assertEqual(parse_args(["--stop-column=", "--engines", "brave"]).stop_column, "")
@@ -82,45 +82,45 @@ class TestProfiles(TestCase):
             self.assertEqual(parse_args(["--platform", "linkedin"]).platform, "linkedin")
 
     def test_instagram_profile_urls(self):
-        self.assertEqual(INSTAGRAM.profile_url("http://instagram.com/Alice?igsh=123"), INSTAGRAM_ALICE)
+        self.assertEqual(INSTAGRAM.profile_url("http://instagram.com/Todd?igsh=123"), INSTAGRAM_TODD)
         for url in (
             "https://www.instagram.com/", "https://www.instagram.com/accounts/login/",
             "https://www.instagram.com/explore/", "https://www.instagram.com/p/PostId/",
-            "https://www.instagram.com/reel/ReelId/", "https://www.instagram.com/stories/alice/",
-            "https://www.instagram.com/alice/followers/", "https://instagram.com/alice%2Fbob/",
-            "https://instagram.com.fake.test/alice/", "https://fake.test/instagram.com/alice/",
+            "https://www.instagram.com/reel/ReelId/", "https://www.instagram.com/stories/todd/",
+            "https://www.instagram.com/todd/followers/", "https://instagram.com/todd%2Fbob/",
+            "https://instagram.com.fake.test/todd/", "https://fake.test/instagram.com/todd/",
         ):
             self.assertIsNone(INSTAGRAM.profile_url(url))
-        self.assertIsNone(INSTAGRAM.profile_url(ALICE))
+        self.assertIsNone(INSTAGRAM.profile_url(TODD))
 
     def test_platform_state_isolated_and_legacy_cache_not_resurrected(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "urlcache.json").write_text(json.dumps({ALICE: "Alice"}), encoding="utf-8")
-            (root / "suceedlist.csv").write_text("Alice\n", encoding="utf-8")
+            (root / "urlcache.json").write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
             linkedin = RunState(root, LINKEDIN)
             instagram = RunState(root, INSTAGRAM)
             linkedin.load()
             instagram.load()
-            self.assertEqual(linkedin.completed, {ALICE})
+            self.assertEqual(linkedin.completed, {TODD})
             self.assertEqual(linkedin.profile_dir, root / "chrome_profile")
             self.assertEqual(instagram.profile_dir, root / "instagram" / "chrome_profile")
             self.assertEqual(instagram.completed, set())
             self.assertEqual(instagram.cache, {})
-            instagram.remember(INSTAGRAM_ALICE, "Alice", "Data Ops")
-            instagram.mark_completed(INSTAGRAM_ALICE, "Alice")
-            linkedin.forget(ALICE)
+            instagram.remember(INSTAGRAM_TODD, "Todd", "Data Ops")
+            instagram.mark_completed(INSTAGRAM_TODD, "Todd")
+            linkedin.forget(TODD)
             linkedin.load()
             instagram.load()
             self.assertEqual(linkedin.cache, {})
-            self.assertEqual(instagram.completed, {INSTAGRAM_ALICE})
+            self.assertEqual(instagram.completed, {INSTAGRAM_TODD})
 
     def test_search_uses_requested_backends(self):
         search = SearchScraper(["brave", "duckduckgo"])
         search.engine = Mock()
-        search.engine.text.side_effect = [[{"href": "https://unrelated.test/"}], [{"href": ALICE}]]
+        search.engine.text.side_effect = [[{"href": "https://unrelated.test/"}], [{"href": TODD}]]
         search._wait = Mock(return_value=False)
-        self.assertEqual(search.search_profile("alice"), [{"href": ALICE}])
+        self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
         self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
                          ["brave", "duckduckgo"])
 
@@ -130,25 +130,25 @@ class TestProfiles(TestCase):
             first = RunState(root, INSTAGRAM, profile_dir=root / "first" / "chrome")
             second = RunState(root, INSTAGRAM, profile_dir=root / "second" / "chrome")
             default = RunState(root, INSTAGRAM)
-            first.remember(INSTAGRAM_ALICE, "Alice", "Data Ops")
-            first.mark_completed(INSTAGRAM_ALICE, "Alice")
-            (default.directory / "succeedlist.csv").write_text(f"Alice,{INSTAGRAM_ALICE}\n", encoding="utf-8")
+            first.remember(INSTAGRAM_TODD, "Todd", "Data Ops")
+            first.mark_completed(INSTAGRAM_TODD, "Todd")
+            (default.directory / "succeedlist.csv").write_text(f"Todd,{INSTAGRAM_TODD}\n", encoding="utf-8")
             first.load()
             second.load()
             default.load()
-            self.assertEqual(first.completed, {INSTAGRAM_ALICE})
+            self.assertEqual(first.completed, {INSTAGRAM_TODD})
             self.assertEqual(second.completed, set())
-            self.assertEqual(second.lookup("Alice", "Data Ops"), INSTAGRAM_ALICE)
-            self.assertEqual(default.completed, {INSTAGRAM_ALICE})
+            self.assertEqual(second.lookup("Todd", "Data Ops"), INSTAGRAM_TODD)
+            self.assertEqual(default.completed, {INSTAGRAM_TODD})
             self.assertNotEqual(first.csv_path, second.csv_path)
 
 
 class TestCLI(TestCase):
     def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):
         for result, expected in (
-            (RunResult((ALICE,)), 0),
-            (RunResult((ALICE,), "platform_block"), 3),
-            (RunResult((ALICE,), "cancelled"), 130),
+            (RunResult((TODD,)), 0),
+            (RunResult((TODD,), "platform_block"), 3),
+            (RunResult((TODD,), "cancelled"), 130),
         ):
             with self.subTest(result=result), patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch(
                 "linkedin_follower.hatz.HatzAdapter", return_value=Mock(aclose=AsyncMock())
@@ -159,19 +159,20 @@ class TestCLI(TestCase):
 class TestWorkflow(IsolatedAsyncioTestCase):
     def runner(self, directory, process, people=None):
         @asynccontextmanager
-        async def browser_session():
+        async def browser_session(profile_dir):
             try:
-                yield Mock(process=process)
+                yield Mock(open_platform=self.open_platform)
             finally:
                 self.closed = True
 
         state = RunState(Path(directory))
-        state.remember(ALICE, "Alice", "Data Ops")
+        state.remember(TODD, "Todd", "Data Ops")
         runner = Enrichinator(
-            Mock(), Mock(), Mock(session=browser_session), state
+            Mock(), Mock(), Mock(session=Mock(side_effect=browser_session)), state
         )
-        runner.import_data = Mock(return_value=people or [Person("Alice", "Data Ops")])
+        runner.import_data = Mock(return_value=people or [Person("Todd", "Data Ops")])
         self.closed = False
+        self.open_platform = AsyncMock(return_value=Mock(process=process))
         return runner
 
     async def test_process_and_resume_by_profile_url(self):
@@ -179,12 +180,13 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             process = AsyncMock(return_value="sent_request")
             runner = self.runner(directory, process)
             statuses = []
-            self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((ALICE,)))
+            self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((TODD,)))
             self.assertEqual([status.status for status in statuses],
-                             ["searching", "queued", "processing", "sent_request"])
+                             ["queued", "processing", "sent_request"])
+            self.open_platform.assert_awaited_once_with(LINKEDIN, allow_login_wait=True)
             self.assertTrue(self.closed)
             self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult())
-            process.assert_awaited_once_with(ALICE)
+            process.assert_awaited_once_with(TODD)
             self.assertEqual(statuses[-1].status, "already_completed")
 
     async def test_stop_cancels_active_item_and_closes_browser(self):
@@ -224,37 +226,74 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             return "sent_request"
 
         with TemporaryDirectory() as directory:
-            runner = self.runner(directory, process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
+            runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
             runner.engine.search_profile.side_effect = search
             task = asyncio.create_task(runner.run_parallel(stop_event=stop))
             await asyncio.wait_for(searching.wait(), timeout=2)
             await asyncio.wait_for(processed.wait(), timeout=2)
             stop.set()
-            self.assertEqual(await asyncio.wait_for(task, timeout=2), RunResult((ALICE,), "cancelled"))
+            self.assertEqual(await asyncio.wait_for(task, timeout=2), RunResult((TODD,), "cancelled"))
             self.assertTrue(self.closed)
 
     async def test_platform_block_returns_partial_completions(self):
         with TemporaryDirectory() as directory:
             process = AsyncMock(side_effect=["sent_request", "blocked"])
-            runner = self.runner(directory, process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
-            runner.state.remember(SAM, "Sam", "Sales")
-            self.assertEqual(await runner.run_parallel(), RunResult((ALICE,), "platform_block"))
+            runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            runner.state.remember(AMBER, "Amber", "Sales")
+            self.assertEqual(await runner.run_parallel(), RunResult((TODD,), "platform_block", ("linkedin",)))
             self.assertTrue(self.closed)
             runner.state.load()
-            self.assertEqual(runner.state.completed, {ALICE})
+            self.assertEqual(runner.state.completed, {TODD})
 
     async def test_sign_in_requirement_reports_platform_stop(self):
-        @asynccontextmanager
-        async def signed_out():
-            raise LoginRequiredError("LinkedIn login is required.")
-            yield
-
         with TemporaryDirectory() as directory:
             process = AsyncMock()
             runner = self.runner(directory, process)
-            runner.browser.session = signed_out
-            self.assertEqual(await runner.run_parallel(), RunResult(stop_reason="platform_block"))
+            self.open_platform.side_effect = LoginRequiredError("LinkedIn login is required.")
+            self.assertEqual(await runner.run_parallel(), RunResult((), "platform_block", ("linkedin",)))
             process.assert_not_awaited()
+
+    async def test_blocked_platform_does_not_stop_cached_items_for_other_platform(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(side_effect=["blocked", "followed"])
+            runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            profile = Path(directory) / "shared-profile"
+            runner.state = RunState(Path(directory), LINKEDIN, profile_dir=profile)
+            runner.state.load()
+            runner.state.remember(AMBER, "Amber", "Sales")
+            instagram = runner.state.for_platform(INSTAGRAM)
+            instagram.remember(INSTAGRAM_TODD, "Todd", "Data Ops")
+            statuses = []
+            result = await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual(result, RunResult((INSTAGRAM_TODD,), "platform_block", ("linkedin",)))
+            runner.browser.session.assert_called_once_with(profile)
+            self.assertEqual([call.args[0] for call in process.await_args_list], [TODD, INSTAGRAM_TODD])
+            self.assertTrue(any(event.status == "platform_stopped" and event.url == AMBER for event in statuses))
+            instagram.load()
+            self.assertEqual(instagram.completed, {INSTAGRAM_TODD})
+
+    async def test_secondary_login_skip_and_search_only_selected_platform(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process, [Person("Amber", "Sales")])
+            instagram = runner.state.for_platform(INSTAGRAM)
+            instagram.remember(INSTAGRAM_TODD, "Amber", "Sales")
+            self.open_platform.side_effect = [
+                LoginRequiredError("Instagram login is required."),
+                Mock(process=process),
+            ]
+            runner.engine.search_profile.return_value = [{"href": AMBER}]
+            runner.hatz.chud_ai.return_value = AMBER
+            statuses = []
+            result = await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual(result, RunResult((AMBER,), "platform_block", ("instagram",)))
+            self.assertEqual([call.kwargs["allow_login_wait"] for call in self.open_platform.await_args_list],
+                             [False, True])
+            self.assertTrue(any(event.status == "login_required" and event.platform == "instagram"
+                                for event in statuses))
+            self.assertEqual(runner.engine.search_profile.call_count, 1)
+            self.assertEqual(runner.engine.search_profile.call_args.args[0], "linkedin Amber Sales")
+            self.assertIs(runner.engine.search_profile.call_args.kwargs["platform"], LINKEDIN)
 
     async def test_login_checks_feed_not_presence_of_profile_dir(self):
         page = AsyncMock()
@@ -268,11 +307,11 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
     async def test_already_pending_does_not_click(self):
         page = AsyncMock()
-        page.url.return_value = ALICE
+        page.url.return_value = TODD
         stagehand = AsyncMock()
         stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-            self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "already_connected_or_pending")
+            self.assertEqual(await BrowserSession(stagehand, page).process(TODD), "already_connected_or_pending")
         stagehand.act.assert_not_awaited()
 
     async def test_instagram_login_requires_session_and_rejects_checkpoint(self):
@@ -295,16 +334,20 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             (["requested"], "requested", 0),
             (["blocked"], "blocked", 0),
             (["not_following", "blocked"], "blocked", 1),
+            (["login_required"], "login_required", 0),
+            (["not_following", "login_required"], "login_required", 1),
+            (["unavailable"], "failed", 0),
+            (["not_following", "unavailable"], "failed", 1),
             (["unknown"], "failed", 0),
             (["not_following", "not_following"], "failed", 1),
         ]
         for states, expected, actions in cases:
             with self.subTest(states=states):
                 page, stagehand = AsyncMock(), AsyncMock()
-                page.url.return_value = INSTAGRAM_ALICE
+                page.url.return_value = INSTAGRAM_TODD
                 stagehand.extract.side_effect = [Mock(data=FollowStatus(state=state)) for state in states]
                 with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-                    self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_ALICE),
+                    self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_TODD),
                                      expected)
                 self.assertEqual(stagehand.act.await_count, actions)
                 if actions:
@@ -312,7 +355,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
     async def test_instagram_follows_back(self):
         page, stagehand = AsyncMock(), AsyncMock()
-        page.url.return_value = INSTAGRAM_ALICE
+        page.url.return_value = INSTAGRAM_TODD
         label = "Follow Back"
 
         async def extract(instruction, schema, *, page):
@@ -330,7 +373,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         stagehand.extract.side_effect = extract
         stagehand.act.side_effect = act
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-            self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_ALICE), "followed")
+            self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_TODD), "followed")
         stagehand.act.assert_awaited_once()
 
     async def test_instagram_workflow_uses_platform_search_and_persists_success(self):
@@ -338,44 +381,44 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             state = RunState(Path(directory), INSTAGRAM)
             scraper = SearchScraper(["brave"])
             scraper.engine = Mock()
-            scraper.engine.text.return_value = [{"href": ALICE}, {"href": INSTAGRAM_ALICE}]
+            scraper.engine.text.return_value = [{"href": TODD}, {"href": INSTAGRAM_TODD}]
             scraper._wait = Mock(return_value=False)
             hatz = Mock()
-            hatz.chud_ai.return_value = "https://instagram.com/Alice"
+            hatz.chud_ai.return_value = "https://instagram.com/Todd"
             process = AsyncMock(return_value="requested")
 
             @asynccontextmanager
-            async def session():
-                yield Mock(process=process)
+            async def session(profile_dir):
+                yield Mock(open_platform=AsyncMock(return_value=Mock(process=process)))
 
             runner = Enrichinator(hatz, scraper, Mock(session=session), state)
-            runner.import_data = Mock(return_value=[Person("Alice", "Data Ops")])
-            self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_ALICE,)))
-            scraper.engine.text.assert_called_once_with("site:instagram.com Alice Data Ops", max_results=5,
+            runner.import_data = Mock(return_value=[Person("Todd", "Data Ops")])
+            self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_TODD,)))
+            scraper.engine.text.assert_called_once_with("site:instagram.com Todd Data Ops", max_results=5,
                                                          backend="brave")
-            hatz.chud_ai.assert_called_once_with([{"href": INSTAGRAM_ALICE}], "Alice", "Data Ops",
+            hatz.chud_ai.assert_called_once_with([{"href": INSTAGRAM_TODD}], "Todd", "Data Ops",
                                                  platform=INSTAGRAM)
             state.load()
-            self.assertEqual(state.completed, {INSTAGRAM_ALICE})
+            self.assertEqual(state.completed, {INSTAGRAM_TODD})
 
     async def test_redirect_to_different_profile_clears_cache_and_continues(self):
         page = AsyncMock()
-        page.url.side_effect = [SAM, SAM]
+        page.url.side_effect = [AMBER, AMBER]
         stagehand = AsyncMock()
         stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
         browser = BrowserSession(stagehand, page)
         with TemporaryDirectory() as directory:
-            runner = self.runner(directory, browser.process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
-            runner.state.remember(SAM, "Sam", "Sales")
+            runner = self.runner(directory, browser.process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            runner.state.remember(AMBER, "Amber", "Sales")
             statuses = []
             with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-                self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((SAM,)))
+                self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((AMBER,)))
             runner.state.load()
-            self.assertIsNone(runner.state.lookup("Alice", "Data Ops"))
-            self.assertEqual(runner.state.lookup("Sam", "Sales"), SAM)
+            self.assertIsNone(runner.state.lookup("Todd", "Data Ops"))
+            self.assertEqual(runner.state.lookup("Amber", "Sales"), AMBER)
             self.assertEqual([(status.url, status.status) for status in statuses if status.status in
                               {"failed", "already_connected_or_pending"}],
-                             [(ALICE, "failed"), (SAM, "already_connected_or_pending")])
+                             [(TODD, "failed"), (AMBER, "already_connected_or_pending")])
             stagehand.act.assert_not_awaited()
 
     async def test_redirect_to_login_remains_blocked(self):
@@ -383,5 +426,5 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         page.url.return_value = "https://www.linkedin.com/login"
         stagehand = AsyncMock()
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-            self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "blocked")
+            self.assertEqual(await BrowserSession(stagehand, page).process(TODD), "blocked")
         stagehand.act.assert_not_awaited()

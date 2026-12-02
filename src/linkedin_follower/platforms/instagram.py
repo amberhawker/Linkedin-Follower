@@ -13,15 +13,23 @@ NON_PROFILE_PATHS = {
     "privacy", "reel", "reels", "session", "share", "static", "stories", "terms", "tv", "web",
 }
 
+FOLLOW_STATUS_INSTRUCTION = """
+Read the Instagram follow state for the account in the current page URL. Use only that account's
+profile-header button to determine its relationship. Ignore buttons on posts, suggested accounts,
+and follower/following lists. Look elsewhere only for page-level errors or dialogs. Use clear
+localized equivalents of the labels below; if the state is ambiguous, return unknown.
+"""
+
 
 class FollowStatus(BaseModel):
-    state: Literal["not_following", "following", "requested", "blocked", "unknown"] = Field(
+    state: Literal["not_following", "following", "requested", "blocked", "login_required", "unavailable", "unknown"] = Field(
         description=(
-            "Inspect the target profile header only, except for action-blocking notices. "
-            "Return blocked if Instagram shows Action Blocked, Try Again Later, or says it restricted "
-            "this activity. Otherwise return requested if the header says Requested, following if the "
-            'header says Following, not_following only if the header has an enabled "Follow" or "Follow Back" button, '
-            "or unknown if none of these states can be verified."
+            'First check for a page or dialog that takes priority over a button: blocked for "Action Blocked", '
+            '"Try again later", or an activity restriction; login_required for a login wall or "Log in to follow"; '
+            "unavailable for a missing, deleted, or unavailable profile. Otherwise check the target header: "
+            'requested for "Requested" (a pending private-account request), following for "Following" '
+            '(including a "Following ▾" dropdown), or not_following only for an enabled "Follow" or "Follow Back". '
+            "A private profile by itself is not unavailable. Return unknown when none of these conditions is clear."
         ),
     )
 
@@ -34,10 +42,13 @@ class Instagram(Platform):
     action_attempts = 1
     completed_outcomes = frozenset({"followed", "requested", "already_following"})
     action_instruction = """
-On the current Instagram profile, click only the enabled button labeled "Follow" or "Follow Back"
-in the target profile's header, once. Do not click "Following" or "Requested",
-or any button for a suggested account. If Instagram displays a restriction,
-"Action Blocked", or "Try Again Later", do not take any action.
+For the account in the current Instagram page URL, click its enabled profile-header button once
+only if it says "Follow" or "Follow Back", or an unambiguous localized equivalent. This includes
+private accounts: one click can send a request. Never click follow buttons on posts, suggestions,
+or follower/following lists. Never click "Message", "Unfollow", "Requested", or "Following"
+(including the "Following ▾" dropdown). If already following or requested, the account or button
+is unclear, the page is unavailable, or you see a login wall ("Log in to follow") or an activity
+restriction ("Action Blocked" or "Try again later"), do nothing. Do not dismiss those dialogs.
 """
 
     def profile_url(self, url: str) -> str | None:
@@ -76,14 +87,14 @@ or any button for a suggested account. If Instagram displays a restriction,
 
     async def read_outcome(self, stagehand, page, *, after_action: bool) -> str | None:
         result = await stagehand.extract(
-            "Determine the Instagram follow status and whether an action-blocking notice is visible.",
+            FOLLOW_STATUS_INSTRUCTION,
             FollowStatus, page=page,
         )
         state = result.data.state
         if state == "following":
             return "followed" if after_action else "already_following"
-        if state in {"requested", "blocked"}:
+        if state in {"requested", "blocked", "login_required"}:
             return state
-        if state == "unknown":
+        if state in {"unknown", "unavailable"}:
             return "failed"
         return None

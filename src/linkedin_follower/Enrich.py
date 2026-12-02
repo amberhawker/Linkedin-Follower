@@ -2,12 +2,14 @@ import asyncio
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import pandas as pd
 
+from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.setup import LoginRequiredError
 from linkedin_follower.state import RunState
 
@@ -25,6 +27,7 @@ class ProfileStatus:
     person: Person
     status: str
     url: str | None = None
+    platform: str | None = None
 
 
 StatusCallback = Callable[[ProfileStatus], None]
@@ -35,6 +38,7 @@ StopReason = Literal["platform_block", "cancelled"]
 class RunResult:
     completed_urls: tuple[str, ...] = ()
     stop_reason: StopReason | None = None
+    stopped_platforms: tuple[str, ...] = ()
 
 
 class Enrichinator:
@@ -83,70 +87,107 @@ class Enrichinator:
         return list(people)
 
     async def _search(
-        self, people: list[Person], queue: asyncio.Queue,
-        stop_event: asyncio.Event, emit: StatusCallback,
+        self, people: list[Person], states: dict[str, RunState], queue: asyncio.Queue,
+        stop_event: asyncio.Event, stopped_platforms: dict[str, str], emit: StatusCallback,
     ) -> None:
         counts = Counter(person.name for person in people)
         queued = set()
+        selected = self.platform.key
+
+        def search_stopped() -> bool:
+            return stop_event.is_set() or selected in stopped_platforms
+
+        async def enqueue(person: Person, state: RunState, url: str) -> None:
+            platform_key = state.platform.key
+            if skip := stopped_platforms.get(platform_key):
+                emit(ProfileStatus(person, skip, url, platform_key))
+            elif url in state.completed:
+                emit(ProfileStatus(person, "already_completed", url, platform_key))
+            elif url in queued:
+                emit(ProfileStatus(person, "duplicate", url, platform_key))
+            else:
+                queued.add(url)
+                emit(ProfileStatus(person, "queued", url, platform_key))
+                await queue.put((person, state, url))
+
         for person in people:
             if stop_event.is_set():
                 return
             name, org = person.name, person.organization
-            emit(ProfileStatus(person, "searching"))
-            url = self.state.lookup(name, org, allow_legacy=counts[name] == 1)
-            if url is None:
-                options = await asyncio.to_thread(
-                    self.engine.search_profile, self.platform.search_query(name, org),
-                    stop_event.is_set, platform=self.platform,
-                )
-                if stop_event.is_set():
-                    return
-                if options:
-                    chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
-                    if stop_event.is_set():
-                        return
-                    url = self.platform.profile_url(chosen) if chosen else None
-                    candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
-                    if url not in candidates:
-                        url = None
-                if url is None:
-                    emit(ProfileStatus(person, "no_match"))
+            selected_cached = False
+            for key, state in states.items():
+                if url := state.lookup(name, org, allow_legacy=counts[name] == 1):
+                    selected_cached = selected_cached or key == selected
+                    await enqueue(person, state, url)
+            if selected_cached or search_stopped():
+                continue
+            emit(ProfileStatus(person, "searching", platform=selected))
+            options = await asyncio.to_thread(
+                self.engine.search_profile, self.platform.search_query(name, org),
+                search_stopped, platform=self.platform,
+            )
+            if search_stopped():
+                continue
+            url = None
+            if options:
+                chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
+                if search_stopped():
                     continue
-                self.state.remember(url, name, org)
-            if url in self.state.completed:
-                emit(ProfileStatus(person, "already_completed", url))
-            elif url in queued:
-                emit(ProfileStatus(person, "duplicate", url))
-            else:
-                queued.add(url)
-                emit(ProfileStatus(person, "queued", url))
-                await queue.put((person, url))
+                url = self.platform.profile_url(chosen) if chosen else None
+                candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
+                if url not in candidates:
+                    url = None
+            if url is None:
+                emit(ProfileStatus(person, "no_match", platform=selected))
+                continue
+            self.state.remember(url, name, org)
+            await enqueue(person, self.state, url)
         await queue.put(None)
 
-    async def _process(self, queue, stop_event, emit, completed, mark_platform_stop) -> None:
-        item = await queue.get()
-        if item is None or stop_event.is_set():
-            return
-        async with self.browser.session() as session:
-            while item is not None and not stop_event.is_set():
-                person, url = item
-                emit(ProfileStatus(person, "processing", url))
+    async def _process(self, queue, stop_event, stopped_platforms, emit, completed) -> None:
+        runtimes = {}
+        sessions = {}
+        async with AsyncExitStack() as stack:
+            while not stop_event.is_set():
+                item = await queue.get()
+                if item is None or stop_event.is_set():
+                    return
+                person, state, url = item
+                platform = state.platform
+                key = platform.key
+                if skip := stopped_platforms.get(key):
+                    emit(ProfileStatus(person, skip, url, key))
+                    continue
+                if key not in sessions:
+                    if state.profile_key not in runtimes:
+                        runtimes[state.profile_key] = await stack.enter_async_context(
+                            self.browser.session(state.profile_dir)
+                        )
+                    runtime = runtimes[state.profile_key]
+                    try:
+                        sessions[key] = await runtime.open_platform(
+                            platform, allow_login_wait=key == self.platform.key,
+                        )
+                    except LoginRequiredError as exc:
+                        logger.warning("%s", exc)
+                        stopped_platforms[key] = "login_required"
+                        emit(ProfileStatus(person, "login_required", url, key))
+                        continue
+                emit(ProfileStatus(person, "processing", url, key))
                 try:
-                    outcome = await session.process(url)
+                    outcome = await sessions[key].process(url)
                 except asyncio.CancelledError:
-                    emit(ProfileStatus(person, "interrupted", url))
+                    emit(ProfileStatus(person, "interrupted", url, key))
                     raise
                 if outcome == "stale_profile":
-                    self.state.forget(url)
+                    state.forget(url)
                     outcome = "failed"
-                if outcome in self.platform.completed_outcomes:
-                    self.state.mark_completed(url, person.name)
+                if outcome in platform.completed_outcomes:
+                    state.mark_completed(url, person.name)
                     completed.append(url)
-                emit(ProfileStatus(person, outcome, url))
-                if outcome == "blocked":
-                    mark_platform_stop()
-                    return
-                item = await queue.get()
+                emit(ProfileStatus(person, outcome, url, key))
+                if outcome in {"blocked", "login_required"}:
+                    stopped_platforms[key] = "platform_stopped" if outcome == "blocked" else outcome
 
     async def run_parallel(
         self, *, stop_event: asyncio.Event | None = None,
@@ -161,33 +202,24 @@ class Enrichinator:
             return RunResult(stop_reason="cancelled")
         if not people:
             return RunResult()
-        self.state.load()
+        states = {key: self.state.for_platform(platform) for key, platform in PLATFORMS.items()}
+        for state in states.values():
+            state.load()
         logger.info("Loaded %d person/organization records.", len(people))
 
         def emit(event: ProfileStatus) -> None:
-            logger.info("%s: %s (%s)", event.status, event.person.name, event.person.organization)
+            logger.info("%s %s: %s (%s)", event.platform, event.status, event.person.name, event.person.organization)
             if on_status is not None:
                 on_status(event)
 
         queue: asyncio.Queue = asyncio.Queue(maxsize=16)
         completed: list[str] = []
         stop_reason: StopReason | None = None
-
-        def mark_platform_stop() -> None:
-            nonlocal stop_reason
-            stop_reason = "platform_block"
-            stop_event.set()
-
-        async def process() -> None:
-            try:
-                await self._process(queue, stop_event, emit, completed, mark_platform_stop)
-            except LoginRequiredError as exc:
-                logger.warning("%s", exc)
-                mark_platform_stop()
+        stopped_platforms: dict[str, str] = {}
 
         tasks = [
-            asyncio.create_task(self._search(people, queue, stop_event, emit)),
-            asyncio.create_task(process()),
+            asyncio.create_task(self._search(people, states, queue, stop_event, stopped_platforms, emit)),
+            asyncio.create_task(self._process(queue, stop_event, stopped_platforms, emit, completed)),
         ]
         workers = asyncio.gather(*tasks)
         stopper = asyncio.create_task(stop_event.wait())
@@ -195,8 +227,10 @@ class Enrichinator:
             done, _ = await asyncio.wait((workers, stopper), return_when=asyncio.FIRST_COMPLETED)
             if workers in done:
                 await workers
-            if stop_reason is None and stop_event.is_set():
+            if stop_event.is_set():
                 stop_reason = "cancelled"
+            elif stopped_platforms:
+                stop_reason = "platform_block"
         finally:
             if not all(task.done() for task in tasks):
                 stop_event.set()
@@ -204,4 +238,4 @@ class Enrichinator:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(workers, *tasks, stopper, return_exceptions=True)
-        return RunResult(tuple(completed), stop_reason)
+        return RunResult(tuple(completed), stop_reason, tuple(stopped_platforms))
