@@ -6,9 +6,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Find LinkedIn profiles and process connection requests.")
+    parser = argparse.ArgumentParser(description="Find profiles and process connections or follows on LinkedIn and Instagram.")
+    parser.add_argument("--platform", choices=PLATFORMS, help="target platform (default: FOLLOWER_PLATFORM or linkedin)")
     parser.add_argument("--input", type=Path, default=Path("data/unenriched.xlsx"))
     parser.add_argument("--organization-column", default="Organization")
     parser.add_argument("--skip-columns", nargs="*", default=["Phone"], metavar="COLUMN")
@@ -27,7 +30,12 @@ def parse_args(argv=None):
                         help="run Chrome without a window; requires an already signed-in profile")
     parser.add_argument("--no-login-wait", action="store_true",
                         help="fail rather than waiting for manual login in Chrome")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.platform is None:
+        args.platform = os.getenv("FOLLOWER_PLATFORM", LINKEDIN.key).strip().lower()
+        if args.platform not in PLATFORMS:
+            parser.error(f"unsupported FOLLOWER_PLATFORM {args.platform!r}; choose from {', '.join(PLATFORMS)}")
+    return args
 
 
 def main(argv=None) -> int:
@@ -50,9 +58,10 @@ def main(argv=None) -> int:
     adapter = HatzAdapter(
         "https://ai.hatz.ai/v1/chat/completions", api_key, "anthropic.claude-haiku-4-5"
     )
-    state = RunState(args.state_dir)
+    platform = PLATFORMS[args.platform]
+    state = RunState(args.state_dir, platform)
     browser = BrowserDriver(
-        adapter, profile_dir=args.profile_dir or args.state_dir / "chrome_profile",
+        adapter, profile_dir=args.profile_dir or state.profile_dir, platform=platform,
         chrome_path=args.chrome_path, headless=args.headless,
         login_timeout=0 if args.no_login_wait or args.headless else 300,
     )

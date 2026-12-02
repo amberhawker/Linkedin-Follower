@@ -1,22 +1,30 @@
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 import pandas as pd
 
 from linkedin_follower.Enrich import Enrichinator, Person
-from linkedin_follower.browser_driver import BrowserSession, ConnectionStatus
+from linkedin_follower.browser_driver import BrowserSession
 from linkedin_follower.cli import parse_args
+from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
+from linkedin_follower.platforms.instagram import FollowStatus
+from linkedin_follower.platforms.linkedin import ConnectionStatus
 from linkedin_follower.search_scraper import SearchScraper
-from linkedin_follower.setup import FEED_URL, ensure_login
-from linkedin_follower.state import RunState, profile_url
+from linkedin_follower.setup import ensure_login
+from linkedin_follower.state import RunState
 
 ALICE = "https://www.linkedin.com/in/alice/"
 SAM = "https://www.linkedin.com/in/sam/"
+INSTAGRAM_ALICE = "https://www.instagram.com/alice/"
+FEED_URL = LINKEDIN.login_url
+profile_url = LINKEDIN.profile_url
 
 
 class TestProfiles(TestCase):
@@ -36,6 +44,7 @@ class TestProfiles(TestCase):
     def test_legacy_and_new_state(self):
         with TemporaryDirectory() as directory:
             state = RunState(Path(directory))
+            state.directory.mkdir()
             state.cache_path.write_text(json.dumps({ALICE: "Alice", SAM: "Sam"}), encoding="utf-8")
             (state.directory / "suceedlist.csv").write_text("Alice\nSam\nPat\n", encoding="utf-8")
             other_sam = "https://www.linkedin.com/in/sam-at-other-org/"
@@ -64,6 +73,47 @@ class TestProfiles(TestCase):
 
     def test_stop_column_accepts_inline_empty_value(self):
         self.assertEqual(parse_args(["--stop-column=", "--engines", "brave"]).stop_column, "")
+
+    def test_platform_cli_overrides_environment(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(parse_args([]).platform, "linkedin")
+        with patch.dict(os.environ, {"FOLLOWER_PLATFORM": "instagram"}):
+            self.assertEqual(parse_args([]).platform, "instagram")
+            self.assertEqual(parse_args(["--platform", "linkedin"]).platform, "linkedin")
+
+    def test_instagram_profile_urls(self):
+        self.assertEqual(INSTAGRAM.profile_url("http://instagram.com/Alice?igsh=123"), INSTAGRAM_ALICE)
+        for url in (
+            "https://www.instagram.com/", "https://www.instagram.com/accounts/login/",
+            "https://www.instagram.com/explore/", "https://www.instagram.com/p/PostId/",
+            "https://www.instagram.com/reel/ReelId/", "https://www.instagram.com/stories/alice/",
+            "https://www.instagram.com/alice/followers/", "https://instagram.com/alice%2Fbob/",
+            "https://instagram.com.fake.test/alice/", "https://fake.test/instagram.com/alice/",
+        ):
+            self.assertIsNone(INSTAGRAM.profile_url(url))
+        self.assertIsNone(INSTAGRAM.profile_url(ALICE))
+
+    def test_platform_state_isolated_and_legacy_cache_not_resurrected(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "urlcache.json").write_text(json.dumps({ALICE: "Alice"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Alice\n", encoding="utf-8")
+            linkedin = RunState(root, LINKEDIN)
+            instagram = RunState(root, INSTAGRAM)
+            linkedin.load()
+            instagram.load()
+            self.assertEqual(linkedin.completed, {ALICE})
+            self.assertEqual(linkedin.profile_dir, root / "chrome_profile")
+            self.assertEqual(instagram.profile_dir, root / "instagram" / "chrome_profile")
+            self.assertEqual(instagram.completed, set())
+            self.assertEqual(instagram.cache, {})
+            instagram.remember(INSTAGRAM_ALICE, "Alice", "Data Ops")
+            instagram.mark_completed(INSTAGRAM_ALICE, "Alice")
+            linkedin.forget(ALICE)
+            linkedin.load()
+            instagram.load()
+            self.assertEqual(linkedin.cache, {})
+            self.assertEqual(instagram.completed, {INSTAGRAM_ALICE})
 
     def test_search_uses_requested_backends(self):
         search = SearchScraper(["brave", "duckduckgo"])
@@ -130,7 +180,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         processed = asyncio.Event()
         loop = asyncio.get_running_loop()
 
-        def search(query, stopped):
+        def search(query, stopped, *, platform):
             from time import sleep
 
             loop.call_soon_threadsafe(searching.set)
@@ -154,11 +204,12 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
     async def test_login_checks_feed_not_presence_of_profile_dir(self):
         page = AsyncMock()
+        context = AsyncMock()
         page.url.return_value = "https://www.linkedin.com/login"
         with self.assertRaisesRegex(RuntimeError, "login is required"):
-            await ensure_login(page)
+            await ensure_login(page, context)
         page.url.return_value = FEED_URL
-        await ensure_login(page)
+        await ensure_login(page, context)
         page.goto.assert_awaited_with(FEED_URL, wait_until="domcontentloaded")
 
     async def test_already_pending_does_not_click(self):
@@ -169,6 +220,66 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
             self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "already_connected_or_pending")
         stagehand.act.assert_not_awaited()
+
+    async def test_instagram_login_requires_session_and_rejects_checkpoint(self):
+        page, context = AsyncMock(), AsyncMock()
+        page.url.return_value = INSTAGRAM.login_url
+        context.cookies.return_value = []
+        with self.assertRaisesRegex(RuntimeError, "Instagram login is required"):
+            await ensure_login(page, context, INSTAGRAM)
+        context.cookies.return_value = [SimpleNamespace(name="sessionid", value="unused")]
+        await ensure_login(page, context, INSTAGRAM)
+        page.url.return_value = "https://www.instagram.com/challenge/"
+        with self.assertRaisesRegex(RuntimeError, "Instagram login is required"):
+            await ensure_login(page, context, INSTAGRAM)
+
+    async def test_instagram_follow_outcomes(self):
+        cases = [
+            (["not_following", "following"], "followed", 1),
+            (["not_following", "requested"], "requested", 1),
+            (["following"], "already_following", 0),
+            (["requested"], "requested", 0),
+            (["blocked"], "blocked", 0),
+            (["not_following", "blocked"], "blocked", 1),
+            (["unknown"], "failed", 0),
+            (["not_following", "not_following"], "failed", 1),
+        ]
+        for states, expected, actions in cases:
+            with self.subTest(states=states):
+                page, stagehand = AsyncMock(), AsyncMock()
+                page.url.return_value = INSTAGRAM_ALICE
+                stagehand.extract.side_effect = [Mock(data=FollowStatus(state=state)) for state in states]
+                with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+                    self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_ALICE),
+                                     expected)
+                self.assertEqual(stagehand.act.await_count, actions)
+                if actions:
+                    stagehand.act.assert_awaited_once_with(INSTAGRAM.action_instruction, page=page)
+
+    async def test_instagram_workflow_uses_platform_search_and_persists_success(self):
+        with TemporaryDirectory() as directory:
+            state = RunState(Path(directory), INSTAGRAM)
+            scraper = SearchScraper(["brave"])
+            scraper.engine = Mock()
+            scraper.engine.text.return_value = [{"href": ALICE}, {"href": INSTAGRAM_ALICE}]
+            scraper._wait = Mock(return_value=False)
+            hatz = Mock()
+            hatz.chud_ai.return_value = "https://instagram.com/Alice"
+            process = AsyncMock(return_value="requested")
+
+            @asynccontextmanager
+            async def session():
+                yield Mock(process=process)
+
+            runner = Enrichinator(hatz, scraper, Mock(session=session), state)
+            runner.import_data = Mock(return_value=[Person("Alice", "Data Ops")])
+            self.assertEqual(await runner.run_parallel(), [INSTAGRAM_ALICE])
+            scraper.engine.text.assert_called_once_with("site:instagram.com Alice Data Ops", max_results=5,
+                                                         backend="brave")
+            hatz.chud_ai.assert_called_once_with([{"href": INSTAGRAM_ALICE}], "Alice", "Data Ops",
+                                                 platform=INSTAGRAM)
+            state.load()
+            self.assertEqual(state.completed, {INSTAGRAM_ALICE})
 
     async def test_redirect_to_different_profile_clears_cache_and_continues(self):
         page = AsyncMock()

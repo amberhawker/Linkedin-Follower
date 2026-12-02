@@ -1,39 +1,22 @@
 import csv
 import json
 import logging
-import re
 from collections import defaultdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote, unquote, urlsplit
+
+from linkedin_follower.platforms import LINKEDIN, Platform
 
 logger = logging.getLogger(__name__)
 
 
-def profile_url(value: str) -> str | None:
-    try:
-        parsed = urlsplit(value.strip())
-    except ValueError:
-        return None
-    if parsed.scheme not in {"http", "https"} or not re.fullmatch(
-        r"(?:(?:www|[a-z]{2})\.)?linkedin\.com", parsed.netloc, re.IGNORECASE
-    ):
-        return None
-    match = re.fullmatch(r"/in/([\w.%~-]+)/?", parsed.path)
-    if match is None:
-        return None
-    try:
-        slug = unquote(match[1], errors="strict")
-    except UnicodeDecodeError:
-        return None
-    if slug in {".", ".."} or not re.fullmatch(r"[\w.~-]+", slug):
-        return None
-    return f"https://www.linkedin.com/in/{quote(slug)}/"
-
-
 class RunState:
-    def __init__(self, directory: Path):
-        self.directory = directory.expanduser()
+    def __init__(self, directory: Path, platform: Platform = LINKEDIN):
+        root = directory.expanduser()
+        self.platform = platform
+        self.directory = root / platform.key
+        self.legacy_dir = root if platform.key == LINKEDIN.key else None
+        self.profile_dir = (self.legacy_dir or self.directory) / "chrome_profile"
         self.cache_path = self.directory / "urlcache.json"
         self.csv_path = self.directory / "succeedlist.csv"
         self.cache: dict[str, dict[str, str]] = {}
@@ -42,16 +25,10 @@ class RunState:
     def load(self) -> None:
         self.cache.clear()
         self.completed.clear()
-        try:
-            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            data = {}
-        except (ValueError, OSError) as exc:
-            logger.warning("Could not read URL cache: %s", exc)
-            data = {}
+        data = self._read_cache()
         if isinstance(data, dict):
             for key, record in data.items():
-                url = profile_url(key)
+                url = self.platform.profile_url(key)
                 if not url:
                     continue
                 if isinstance(record, str):
@@ -62,13 +39,20 @@ class RunState:
         urls_by_name = defaultdict(set)
         for url, record in self.cache.items():
             urls_by_name[record["name"]].add(url)
-        for path in (self.directory / "suceedlist.csv", self.csv_path):
+        completion_files = [self.csv_path]
+        if self.legacy_dir is not None:
+            completion_files.extend([
+                self.directory / "suceedlist.csv",
+                self.legacy_dir / "succeedlist.csv",
+                self.legacy_dir / "suceedlist.csv",
+            ])
+        for path in completion_files:
             try:
                 with path.open(newline="", encoding="utf-8-sig") as handle:
                     for row in csv.reader(handle):
                         if not row:
                             continue
-                        url = profile_url(row[0] if len(row) == 1 else row[1])
+                        url = self.platform.profile_url(row[0] if len(row) == 1 else row[1])
                         if url:
                             self.completed.add(url)
                         elif len(row) == 1 and len(urls_by_name[row[0]]) == 1:
@@ -77,6 +61,20 @@ class RunState:
                                 self.completed.add(legacy_url)
             except FileNotFoundError:
                 continue
+
+    def _read_cache(self):
+        paths = [self.cache_path]
+        if self.legacy_dir is not None:
+            paths.append(self.legacy_dir / "urlcache.json")
+        for path in paths:
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            except (ValueError, OSError) as exc:
+                logger.warning("Could not read URL cache: %s", exc)
+                break
+        return {}
 
     def lookup(self, name: str, organization: str, *, allow_legacy: bool = False) -> str | None:
         matches = [

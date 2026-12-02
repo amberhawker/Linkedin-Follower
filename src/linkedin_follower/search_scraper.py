@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
-from linkedin_follower.state import profile_url
+from linkedin_follower.platforms import LINKEDIN, Platform
 
 logger = logging.getLogger(__name__)
 DEFAULT_ENGINES = ("brave", "duckduckgo", "google", "yandex", "yahoo")
@@ -28,7 +28,9 @@ class SearchScraper:
             time.sleep(min(0.2, remaining))
         return stop_check()
 
-    def search_profile(self, query: str, stop_check: Callable[[], bool] | None = None):
+    def search_profile(
+        self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
+    ):
         stop_check = stop_check or (lambda: False)
 
         if self._wait(random.uniform(1.5, 3.0), stop_check):
@@ -38,7 +40,7 @@ class SearchScraper:
                 return []
             try:
                 results = self.engine.text(query, max_results=5, backend=backend)
-                profiles = [result for result in results if profile_url(result.get("href") or "")]
+                profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
                 if profiles:
                     return profiles
             except DDGSException as exc:

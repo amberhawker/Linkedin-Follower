@@ -16,6 +16,9 @@ from stagehand._generated.models import (
     LLMToolUseContent,
     LLMMessageContentBlock,
 )
+
+from linkedin_follower.platforms import LINKEDIN, Platform
+
 logger = logging.getLogger(__name__)
 
 class HatzAdapter:
@@ -234,9 +237,12 @@ class HatzAdapter:
                 out.append({"role": msg.role.value, "content": parts})
         return out
 
-    def chud_ai(self, search_results: List, person_name: str = "", org_name: str = "") -> Optional[str]:
+    def chud_ai(
+        self, search_results: List, person_name: str = "", org_name: str = "", *,
+        platform: Platform = LINKEDIN,
+    ) -> Optional[str]:
         """
-        Uses the Hatz AI API to pick the best LinkedIn profile URL from search results.
+        Uses the Hatz AI API to pick the best profile URL from search results.
         Returns the chosen URL string, or None if the AI decides none are correct.
         """
 
@@ -249,9 +255,9 @@ class HatzAdapter:
             candidates_text += f"\n[{i}] Title: {title}\n    URL: {url}\n    Snippet: {snippet}\n"
 
         system_prompt = (
-            "You are a strict data-matching engine that identifies the correct personal LinkedIn profile URL for an individual.\n"
+            f"You are a strict data-matching engine that identifies the correct personal {platform.name} profile URL for an individual.\n"
             "Rules:\n"
-            "1. The URL MUST be a personal LinkedIn profile containing '/in/'. Never return company pages, posts, or non-LinkedIn domains.\n"
+            f"1. {platform.match_rule}\n"
             "2. If none of the candidates clearly match the person and their organization, output exactly: none\n"
             "3. Output MUST be strictly raw plain text (the single URL string or 'none'). No markdown, no backticks, no quotes, no extra whitespace, no conversational text."
         )
@@ -260,7 +266,7 @@ class HatzAdapter:
             f"Person: {person_name}\n"
             f"Organization: {org_name}\n\n"
             f"Search results:{candidates_text}\n"
-            "Which URL is the best LinkedIn profile match? Reply with just the URL, or 'none'."
+            f"Which URL is the best {platform.name} profile match? Reply with just the URL, or 'none'."
         )
 
         headers = {

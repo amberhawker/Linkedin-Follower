@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from linkedin_follower.state import RunState, profile_url
+from linkedin_follower.state import RunState
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,7 @@ class Enrichinator:
         self.engine = engine
         self.browser = browser
         self.state = state
+        self.platform = state.platform
         self.input_path = input_path.expanduser()
         self.org_name = org_name
         self.skip_cols = {"Phone"} if skip_cols is None else set(skip_cols)
@@ -85,15 +86,18 @@ class Enrichinator:
             emit(ProfileStatus(person, "searching"))
             url = self.state.lookup(name, org, allow_legacy=counts[name] == 1)
             if url is None:
-                options = await asyncio.to_thread(self.engine.search_profile, f"linkedin {name} {org}", stop_event.is_set)
+                options = await asyncio.to_thread(
+                    self.engine.search_profile, self.platform.search_query(name, org),
+                    stop_event.is_set, platform=self.platform,
+                )
                 if stop_event.is_set():
                     return
                 if options:
-                    chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org)
+                    chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
                     if stop_event.is_set():
                         return
-                    url = profile_url(chosen) if chosen else None
-                    candidates = {profile_url(result.get("href") or "") for result in options}
+                    url = self.platform.profile_url(chosen) if chosen else None
+                    candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
                     if url not in candidates:
                         url = None
                 if url is None:
@@ -126,7 +130,7 @@ class Enrichinator:
                 if outcome == "stale_profile":
                     self.state.forget(url)
                     outcome = "failed"
-                if outcome in {"sent_request", "already_connected_or_pending"}:
+                if outcome in self.platform.completed_outcomes:
                     self.state.mark_completed(url, person.name)
                     completed.append(url)
                 emit(ProfileStatus(person, outcome, url))
