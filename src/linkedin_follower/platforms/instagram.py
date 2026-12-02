@@ -20,7 +20,7 @@ class FollowStatus(BaseModel):
             "Inspect the target profile header only, except for action-blocking notices. "
             "Return blocked if Instagram shows Action Blocked, Try Again Later, or says it restricted "
             "this activity. Otherwise return requested if the header says Requested, following if the "
-            "header says Following, not_following only if the header has an enabled Follow button, "
+            'header says Following, not_following only if the header has an enabled "Follow" or "Follow Back" button, '
             "or unknown if none of these states can be verified."
         ),
     )
@@ -34,7 +34,7 @@ class Instagram(Platform):
     action_attempts = 1
     completed_outcomes = frozenset({"followed", "requested", "already_following"})
     action_instruction = """
-On the current Instagram profile, click only the enabled button labeled "Follow"
+On the current Instagram profile, click only the enabled button labeled "Follow" or "Follow Back"
 in the target profile's header, once. Do not click "Following" or "Requested",
 or any button for a suggested account. If Instagram displays a restriction,
 "Action Blocked", or "Try Again Later", do not take any action.

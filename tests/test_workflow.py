@@ -256,6 +256,29 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                 if actions:
                     stagehand.act.assert_awaited_once_with(INSTAGRAM.action_instruction, page=page)
 
+    async def test_instagram_follows_back(self):
+        page, stagehand = AsyncMock(), AsyncMock()
+        page.url.return_value = INSTAGRAM_ALICE
+        label = "Follow Back"
+
+        async def extract(instruction, schema, *, page):
+            description = schema.model_fields["state"].description
+            state = "following" if label == "Following" else (
+                "not_following" if '"Follow Back"' in description else "unknown"
+            )
+            return Mock(data=schema(state=state))
+
+        async def act(instruction, *, page):
+            nonlocal label
+            self.assertIn('"Follow Back"', instruction)
+            label = "Following"
+
+        stagehand.extract.side_effect = extract
+        stagehand.act.side_effect = act
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_ALICE), "followed")
+        stagehand.act.assert_awaited_once()
+
     async def test_instagram_workflow_uses_platform_search_and_persists_success(self):
         with TemporaryDirectory() as directory:
             state = RunState(Path(directory), INSTAGRAM)
