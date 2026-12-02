@@ -77,12 +77,19 @@ def main(argv=None) -> int:
             await adapter.aclose()
 
     try:
-        connected = asyncio.run(run())
+        result = asyncio.run(run())
     except KeyboardInterrupt:
         logger.info("Run interrupted.")
         return 130
     except (OSError, RuntimeError, ValueError) as exc:
         logger.error("%s", exc)
         return 1
-    logger.info("Completed %d profile(s).", len(connected))
+    completed_count = len(result.completed_urls)
+    if result.stop_reason == "platform_block":
+        logger.warning("%s stopped the run after %d completed profile(s).", platform.name, completed_count)
+        return 3
+    if result.stop_reason == "cancelled":
+        logger.info("Run interrupted after %d completed profile(s).", completed_count)
+        return 130
+    logger.info("Completed %d profile(s).", completed_count)
     return 0

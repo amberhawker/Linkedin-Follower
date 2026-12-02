@@ -12,6 +12,10 @@ from linkedin_follower.state import RunState
 logger = logging.getLogger(__name__)
 
 
+class LoginRequiredError(RuntimeError):
+    pass
+
+
 async def open_chrome(profile_dir: Path, chrome_path: Path | None = None, *, headless: bool = False):
     return await local_browser.launch(
         headless=headless,
@@ -29,7 +33,7 @@ async def ensure_login(page, context, platform: Platform = LINKEDIN, login_timeo
     if await platform.is_logged_in(page, context):
         return
     if not login_timeout:
-        raise RuntimeError(f"{platform.name} login is required in the dedicated Chrome profile.")
+        raise LoginRequiredError(f"{platform.name} login is required in the dedicated Chrome profile.")
 
     logger.info("Log in to %s in the Chrome window; the run resumes after login is verified.", platform.name)
     try:
@@ -38,9 +42,9 @@ async def ensure_login(page, context, platform: Platform = LINKEDIN, login_timeo
                 await asyncio.sleep(1)
             await page.goto(platform.login_url, wait_until="domcontentloaded")
             if not await platform.is_logged_in(page, context):
-                raise RuntimeError(f"Could not verify the {platform.name} session. Log in and try again.")
+                raise LoginRequiredError(f"Could not verify the {platform.name} session. Log in and try again.")
     except TimeoutError as exc:
-        raise RuntimeError(f"Timed out waiting for {platform.name} login.") from exc
+        raise LoginRequiredError(f"Timed out waiting for {platform.name} login.") from exc
 
 
 async def launch_browser():

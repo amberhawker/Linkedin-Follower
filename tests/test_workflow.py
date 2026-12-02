@@ -10,14 +10,14 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pandas as pd
 
-from linkedin_follower.Enrich import Enrichinator, Person
+from linkedin_follower.Enrich import Enrichinator, Person, RunResult
 from linkedin_follower.browser_driver import BrowserSession
-from linkedin_follower.cli import parse_args
+from linkedin_follower.cli import main, parse_args
 from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
 from linkedin_follower.search_scraper import SearchScraper
-from linkedin_follower.setup import ensure_login
+from linkedin_follower.setup import LoginRequiredError, ensure_login
 from linkedin_follower.state import RunState
 
 ALICE = "https://www.linkedin.com/in/alice/"
@@ -125,6 +125,19 @@ class TestProfiles(TestCase):
                          ["brave", "duckduckgo"])
 
 
+class TestCLI(TestCase):
+    def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):
+        for result, expected in (
+            (RunResult((ALICE,)), 0),
+            (RunResult((ALICE,), "platform_block"), 3),
+            (RunResult((ALICE,), "cancelled"), 130),
+        ):
+            with self.subTest(result=result), patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch(
+                "linkedin_follower.hatz.HatzAdapter", return_value=Mock(aclose=AsyncMock())
+            ), patch.object(Enrichinator, "run_parallel", return_value=result):
+                self.assertEqual(main(["--platform", "linkedin"]), expected)
+
+
 class TestWorkflow(IsolatedAsyncioTestCase):
     def runner(self, directory, process, people=None):
         @asynccontextmanager
@@ -148,11 +161,11 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             process = AsyncMock(return_value="sent_request")
             runner = self.runner(directory, process)
             statuses = []
-            self.assertEqual(await runner.run_parallel(on_status=statuses.append), [ALICE])
+            self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((ALICE,)))
             self.assertEqual([status.status for status in statuses],
                              ["searching", "queued", "processing", "sent_request"])
             self.assertTrue(self.closed)
-            self.assertEqual(await runner.run_parallel(on_status=statuses.append), [])
+            self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult())
             process.assert_awaited_once_with(ALICE)
             self.assertEqual(statuses[-1].status, "already_completed")
 
@@ -170,7 +183,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             task = asyncio.create_task(runner.run_parallel(stop_event=stop, on_status=statuses.append))
             await asyncio.wait_for(entered.wait(), timeout=2)
             stop.set()
-            self.assertEqual(await asyncio.wait_for(task, timeout=2), [])
+            self.assertEqual(await asyncio.wait_for(task, timeout=2), RunResult(stop_reason="cancelled"))
             self.assertTrue(self.closed)
             self.assertEqual(statuses[-1].status, "interrupted")
 
@@ -199,8 +212,31 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             await asyncio.wait_for(searching.wait(), timeout=2)
             await asyncio.wait_for(processed.wait(), timeout=2)
             stop.set()
-            self.assertEqual(await asyncio.wait_for(task, timeout=2), [ALICE])
+            self.assertEqual(await asyncio.wait_for(task, timeout=2), RunResult((ALICE,), "cancelled"))
             self.assertTrue(self.closed)
+
+    async def test_platform_block_returns_partial_completions(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(side_effect=["sent_request", "blocked"])
+            runner = self.runner(directory, process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
+            runner.state.remember(SAM, "Sam", "Sales")
+            self.assertEqual(await runner.run_parallel(), RunResult((ALICE,), "platform_block"))
+            self.assertTrue(self.closed)
+            runner.state.load()
+            self.assertEqual(runner.state.completed, {ALICE})
+
+    async def test_sign_in_requirement_reports_platform_stop(self):
+        @asynccontextmanager
+        async def signed_out():
+            raise LoginRequiredError("LinkedIn login is required.")
+            yield
+
+        with TemporaryDirectory() as directory:
+            process = AsyncMock()
+            runner = self.runner(directory, process)
+            runner.browser.session = signed_out
+            self.assertEqual(await runner.run_parallel(), RunResult(stop_reason="platform_block"))
+            process.assert_not_awaited()
 
     async def test_login_checks_feed_not_presence_of_profile_dir(self):
         page = AsyncMock()
@@ -296,7 +332,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
             runner = Enrichinator(hatz, scraper, Mock(session=session), state)
             runner.import_data = Mock(return_value=[Person("Alice", "Data Ops")])
-            self.assertEqual(await runner.run_parallel(), [INSTAGRAM_ALICE])
+            self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_ALICE,)))
             scraper.engine.text.assert_called_once_with("site:instagram.com Alice Data Ops", max_results=5,
                                                          backend="brave")
             hatz.chud_ai.assert_called_once_with([{"href": INSTAGRAM_ALICE}], "Alice", "Data Ops",
@@ -315,7 +351,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner.state.remember(SAM, "Sam", "Sales")
             statuses = []
             with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
-                self.assertEqual(await runner.run_parallel(on_status=statuses.append), [SAM])
+                self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((SAM,)))
             runner.state.load()
             self.assertIsNone(runner.state.lookup("Alice", "Data Ops"))
             self.assertEqual(runner.state.lookup("Sam", "Sales"), SAM)

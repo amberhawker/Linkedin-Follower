@@ -42,7 +42,9 @@ python run.py --platform instagram --input outreach.xlsx
 - Use `--state-dir` to change the data root; it defaults to `data`. Each platform writes `urlcache.json` and `succeedlist.csv` under its own subdirectory, such as `data/linkedin/` or `data/instagram/`. Run only one worker per platform state directory and Chrome profile. LinkedIn can still read the old root-level `urlcache.json`, `succeedlist.csv`, and `suceedlist.csv`. An old name-only completion is reused only if it maps to a unique legacy cached URL; Instagram never reads those files.
 - Press **Ctrl+C** to stop. An outstanding search/matching HTTP call may take until its timeout to unwind, and a request Chrome already sent cannot be undone.
 
-A future worker can import `Enrichinator` from `linkedin_follower.Enrich` without starting the CLI and call `await runner.run_parallel(stop_event=event, on_status=callback)`. Set the `asyncio.Event` to cancel the run; the synchronous callback gets a `ProfileStatus` for each transition and should return promptly. An `interrupted` status does not confirm whether an action already happened. This repo does not yet include a web app or Docker packaging.
+**CLI exit codes:** `0` means the spreadsheet was processed without stopping early (individual profiles may still fail or have no match); `1` is a runtime error such as an unreadable spreadsheet; `2` is a missing Hatz key or invalid CLI options; `3` means a platform block or sign-in requirement stopped the run; `130` means it was interrupted. Completed profiles are still saved when the run stops early.
+
+A future worker can import `Enrichinator` from `linkedin_follower.Enrich` without starting the CLI and call `await runner.run_parallel(stop_event=event, on_status=callback)`. It returns a `RunResult` with `completed_urls` and `stop_reason` (`None`, `platform_block`, or `cancelled`). Set the `asyncio.Event` to cancel; the synchronous callback gets a `ProfileStatus` for each transition and should return promptly. An `interrupted` status does not confirm whether an action already happened. This repo does not yet include a web app or Docker packaging.
 
 ## Adding a platform
 

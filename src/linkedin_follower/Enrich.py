@@ -4,9 +4,11 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 
+from linkedin_follower.setup import LoginRequiredError
 from linkedin_follower.state import RunState
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,13 @@ class ProfileStatus:
 
 
 StatusCallback = Callable[[ProfileStatus], None]
+StopReason = Literal["platform_block", "cancelled"]
+
+
+@dataclass(frozen=True)
+class RunResult:
+    completed_urls: tuple[str, ...] = ()
+    stop_reason: StopReason | None = None
 
 
 class Enrichinator:
@@ -114,7 +123,7 @@ class Enrichinator:
                 await queue.put((person, url))
         await queue.put(None)
 
-    async def _process(self, queue, stop_event, emit, completed) -> None:
+    async def _process(self, queue, stop_event, emit, completed, mark_platform_stop) -> None:
         item = await queue.get()
         if item is None or stop_event.is_set():
             return
@@ -135,21 +144,23 @@ class Enrichinator:
                     completed.append(url)
                 emit(ProfileStatus(person, outcome, url))
                 if outcome == "blocked":
-                    stop_event.set()
+                    mark_platform_stop()
                     return
                 item = await queue.get()
 
     async def run_parallel(
         self, *, stop_event: asyncio.Event | None = None,
         on_status: StatusCallback | None = None,
-    ) -> list[str]:
+    ) -> RunResult:
         if stop_event is None:
             stop_event = asyncio.Event()
         if stop_event.is_set():
-            return []
+            return RunResult(stop_reason="cancelled")
         people = await asyncio.to_thread(self.import_data)
-        if not people or stop_event.is_set():
-            return []
+        if stop_event.is_set():
+            return RunResult(stop_reason="cancelled")
+        if not people:
+            return RunResult()
         self.state.load()
         logger.info("Loaded %d person/organization records.", len(people))
 
@@ -160,9 +171,23 @@ class Enrichinator:
 
         queue: asyncio.Queue = asyncio.Queue(maxsize=16)
         completed: list[str] = []
+        stop_reason: StopReason | None = None
+
+        def mark_platform_stop() -> None:
+            nonlocal stop_reason
+            stop_reason = "platform_block"
+            stop_event.set()
+
+        async def process() -> None:
+            try:
+                await self._process(queue, stop_event, emit, completed, mark_platform_stop)
+            except LoginRequiredError as exc:
+                logger.warning("%s", exc)
+                mark_platform_stop()
+
         tasks = [
             asyncio.create_task(self._search(people, queue, stop_event, emit)),
-            asyncio.create_task(self._process(queue, stop_event, emit, completed)),
+            asyncio.create_task(process()),
         ]
         workers = asyncio.gather(*tasks)
         stopper = asyncio.create_task(stop_event.wait())
@@ -170,6 +195,8 @@ class Enrichinator:
             done, _ = await asyncio.wait((workers, stopper), return_when=asyncio.FIRST_COMPLETED)
             if workers in done:
                 await workers
+            if stop_reason is None and stop_event.is_set():
+                stop_reason = "cancelled"
         finally:
             if not all(task.done() for task in tasks):
                 stop_event.set()
@@ -177,4 +204,4 @@ class Enrichinator:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(workers, *tasks, stopper, return_exceptions=True)
-        return completed
+        return RunResult(tuple(completed), stop_reason)
