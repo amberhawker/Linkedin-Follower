@@ -1,0 +1,162 @@
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, Mock
+
+import pandas as pd
+
+from linkedin_follower.Enrich import Enrichinator, Person
+from linkedin_follower.browser_driver import BrowserSession, ConnectionStatus
+from linkedin_follower.search_scraper import SearchScraper
+from linkedin_follower.setup import FEED_URL, ensure_login
+from linkedin_follower.state import RunState, profile_url
+
+ALICE = "https://www.linkedin.com/in/alice/"
+SAM = "https://www.linkedin.com/in/sam/"
+
+
+class TestProfiles(TestCase):
+    def test_url_identity(self):
+        self.assertEqual(profile_url("http://ca.linkedin.com/in/alice?trk=test#anchor"), ALICE)
+        for url in ("https://fake.test/linkedin.com/in/alice", "https://linkedin.com.fake.test/in/alice",
+                    "https://linkedin.com@fake.test/in/alice", "https://linkedin.com/in/alice/more"):
+            self.assertIsNone(profile_url(url))
+
+    def test_legacy_and_new_state(self):
+        with TemporaryDirectory() as directory:
+            state = RunState(Path(directory))
+            state.cache_path.write_text(json.dumps({ALICE: "Alice", SAM: "Sam"}), encoding="utf-8")
+            (state.directory / "suceedlist.csv").write_text("Alice\nSam\nPat\n", encoding="utf-8")
+            other_sam = "https://www.linkedin.com/in/sam-at-other-org/"
+            pat = "https://www.linkedin.com/in/pat-at-new-org/"
+            state.load()
+            self.assertEqual(state.completed, {ALICE, SAM})
+            state.remember(other_sam, "Sam", "New Org")
+            state.remember(pat, "Pat", "New Org")
+            state.mark_completed(other_sam, "Sam")
+            state.load()
+            self.assertEqual(state.completed, {ALICE, other_sam})
+            self.assertEqual(state.lookup("Sam", "New Org"), other_sam)
+            self.assertIsNone(state.lookup("Sam", "Unrelated Org", allow_legacy=True))
+            self.assertEqual(state.lookup("Alice", "Old Org", allow_legacy=True), ALICE)
+
+    def test_workbook_columns(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.xlsx"
+            pd.DataFrame(
+                {"Company": ["Data Ops"], "Team": ["Anne-Marie Nott (lead), Anne-Marie Nott"],
+                 "Ignore": ["ignored"], "End": ["ended"], "Later": ["not read"]}
+            ).to_excel(path, index=False)
+            runner = Enrichinator(None, None, None, RunState(path.parent), input_path=path,
+                                  org_name="Company", skip_cols=["Ignore"], break_name="End")
+            self.assertEqual(runner.import_data(), [Person("Anne-Marie Nott", "Data Ops")])
+
+    def test_search_uses_requested_backends(self):
+        search = SearchScraper(["brave", "duckduckgo"])
+        search.engine = Mock()
+        search.engine.text.side_effect = [[{"href": "https://unrelated.test/"}], [{"href": ALICE}]]
+        search._wait = Mock(return_value=False)
+        self.assertEqual(search.search_profile("alice"), [{"href": ALICE}])
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["brave", "duckduckgo"])
+
+
+class TestWorkflow(IsolatedAsyncioTestCase):
+    def runner(self, directory, process, people=None):
+        @asynccontextmanager
+        async def browser_session():
+            try:
+                yield Mock(process=process)
+            finally:
+                self.closed = True
+
+        state = RunState(Path(directory))
+        state.remember(ALICE, "Alice", "Data Ops")
+        runner = Enrichinator(
+            Mock(), Mock(), Mock(session=browser_session), state
+        )
+        runner.import_data = Mock(return_value=people or [Person("Alice", "Data Ops")])
+        self.closed = False
+        return runner
+
+    async def test_process_and_resume_by_profile_url(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            statuses = []
+            self.assertEqual(await runner.run_parallel(on_status=statuses.append), [ALICE])
+            self.assertEqual([status.status for status in statuses],
+                             ["searching", "queued", "processing", "sent_request"])
+            self.assertTrue(self.closed)
+            self.assertEqual(await runner.run_parallel(on_status=statuses.append), [])
+            process.assert_awaited_once_with(ALICE)
+            self.assertEqual(statuses[-1].status, "already_completed")
+
+    async def test_stop_cancels_active_item_and_closes_browser(self):
+        entered = asyncio.Event()
+        stop = asyncio.Event()
+
+        async def process(url):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, process)
+            statuses = []
+            task = asyncio.create_task(runner.run_parallel(stop_event=stop, on_status=statuses.append))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            stop.set()
+            self.assertEqual(await asyncio.wait_for(task, timeout=2), [])
+            self.assertTrue(self.closed)
+            self.assertEqual(statuses[-1].status, "interrupted")
+
+    async def test_stop_wakes_browser_waiting_on_queue(self):
+        stop = asyncio.Event()
+        searching = asyncio.Event()
+        processed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def search(query, stopped):
+            from time import sleep
+
+            loop.call_soon_threadsafe(searching.set)
+            while not stopped():
+                sleep(0.01)
+            return []
+
+        async def process(url):
+            processed.set()
+            return "sent_request"
+
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
+            runner.engine.search_profile.side_effect = search
+            task = asyncio.create_task(runner.run_parallel(stop_event=stop))
+            await asyncio.wait_for(searching.wait(), timeout=2)
+            await asyncio.wait_for(processed.wait(), timeout=2)
+            stop.set()
+            self.assertEqual(await asyncio.wait_for(task, timeout=2), [ALICE])
+            self.assertTrue(self.closed)
+
+    async def test_login_checks_feed_not_presence_of_profile_dir(self):
+        page = AsyncMock()
+        page.url.return_value = "https://www.linkedin.com/login"
+        with self.assertRaisesRegex(RuntimeError, "login is required"):
+            await ensure_login(page)
+        page.url.return_value = FEED_URL
+        await ensure_login(page)
+        page.goto.assert_awaited_with(FEED_URL, wait_until="domcontentloaded")
+
+    async def test_already_pending_does_not_click(self):
+        from unittest.mock import patch
+
+        page = AsyncMock()
+        page.url.return_value = ALICE
+        stagehand = AsyncMock()
+        stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "already_connected_or_pending")
+        stagehand.act.assert_not_awaited()

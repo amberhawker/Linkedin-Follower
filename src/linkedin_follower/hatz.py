@@ -1,3 +1,10 @@
+import json
+import logging
+import re
+from typing import List, Optional
+
+import openai
+import requests as rq
 from stagehand._generated.models import (
     LLMMessageGenerateParams,
     LLMMessageGenerateResult,
@@ -9,10 +16,7 @@ from stagehand._generated.models import (
     LLMToolUseContent,
     LLMMessageContentBlock,
 )
-import openai, json, re
-import requests as rq
-
-from typing import List, Optional
+logger = logging.getLogger(__name__)
 
 class HatzAdapter:
     def __init__(self, hatz_url, hatz_api_key, hatz_model):
@@ -25,7 +29,11 @@ class HatzAdapter:
             base_url=self.hatz_base_url,
             api_key=hatz_api_key,
             default_headers={"X-API-Key": hatz_api_key},
+            timeout=30,
         )
+
+    async def aclose(self) -> None:
+        await self._hatz_client.close()
 
     async def hatz_llm_generate(self, params):
         """LLMGenerateCallback: handles both structured and message generate."""
@@ -75,7 +83,7 @@ class HatzAdapter:
                         "parameters": {
                             "type": t.input_schema.type,
                             **({"properties": {
-                                k: {ik: (_field_schema_to_dict(iv) if hasattr(iv, "root") else iv) for ik, iv in v.items()}
+                                k: self._field_schema_to_dict(v)
                                 for k, v in t.input_schema.properties.items()
                             }} if t.input_schema.properties else {}),
                             **({"required": t.input_schema.required} if t.input_schema.required else {}),
@@ -88,7 +96,7 @@ class HatzAdapter:
         try:
             response = await self._hatz_client.chat.completions.create(**kwargs)
         except Exception as e:
-            print(f"Hatz LLM error: {e}", flush=True)
+            logger.warning("Hatz LLM request failed (%s).", type(e).__name__)
             raise
 
         choice = response.choices[0]
@@ -108,15 +116,10 @@ class HatzAdapter:
             rf = params.response_format
             schema_dict = self._field_schema_to_dict(rf.schema_) if (rf and rf.schema_) else {}
             structured = self._parse_json_from_llm(text_content)
-            fallback = self._build_schema_fallback(schema_dict)
-
-            if not isinstance(structured, dict):
-                print(f"[Stagehand LLM] Note: Parsing '{rf.name if rf else 'unknown'}' as JSON failed. Raw: {text_content[:150]!r}. Using fallback.", flush=True)
-                structured = fallback
-            else:
-                for req_key in schema_dict.get("required", []):
-                    if req_key not in structured:
-                        structured[req_key] = fallback.get(req_key)
+            if not isinstance(structured, dict) or any(
+                key not in structured for key in schema_dict.get("required", [])
+            ):
+                raise ValueError("Hatz did not return the required structured output.")
 
             return LLMStructuredGenerateResult(
                 role=LLMRole.assistant,
@@ -195,34 +198,6 @@ class HatzAdapter:
                 pass
         return None
 
-
-    def _build_schema_fallback(self, schema_dict: dict) -> dict:
-        """Construct a minimal valid object satisfying the given JSON schema."""
-        result = {}
-        props = schema_dict.get("properties", {})
-        for k, v in props.items():
-            t = v.get("type")
-            is_nullable = (
-                v.get("nullable", False)
-                or (isinstance(t, list) and "null" in t)
-                or any(sub.get("type") == "null" for sub in v.get("anyOf", []))
-                or any(sub.get("type") == "null" for sub in v.get("oneOf", []))
-            )
-            if is_nullable:
-                result[k] = None
-            elif t == "boolean":
-                result[k] = False
-            elif t == "string":
-                result[k] = ""
-            elif t in ("integer", "number"):
-                result[k] = 0
-            elif t == "array":
-                result[k] = []
-            elif t == "object":
-                result[k] = {}
-            else:
-                result[k] = None
-        return result
 
     def _stagehand_messages_to_openai(self, messages):
         """Convert Stagehand LLMMessage list → OpenAI messages list."""
@@ -306,10 +281,7 @@ class HatzAdapter:
             response.raise_for_status()
             data = response.json()
             ai_answer = data["choices"][0]["message"]["content"].strip()
-            print(f"AI picked: {ai_answer}")
             return None if ai_answer.lower() == "none" else ai_answer
         except Exception as e:
-            print(f"Hatz AI error: {e}")
+            logger.warning("Hatz profile matching failed (%s).", type(e).__name__)
             return None
-
-        # Turns stagehand openai calls into hatz endpoint stuff ... doozey if i say so myself
