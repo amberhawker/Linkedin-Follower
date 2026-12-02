@@ -124,6 +124,24 @@ class TestProfiles(TestCase):
         self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
                          ["brave", "duckduckgo"])
 
+    def test_completion_isolated_by_profile_path_even_with_same_basename(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = RunState(root, INSTAGRAM, profile_dir=root / "first" / "chrome")
+            second = RunState(root, INSTAGRAM, profile_dir=root / "second" / "chrome")
+            default = RunState(root, INSTAGRAM)
+            first.remember(INSTAGRAM_ALICE, "Alice", "Data Ops")
+            first.mark_completed(INSTAGRAM_ALICE, "Alice")
+            (default.directory / "succeedlist.csv").write_text(f"Alice,{INSTAGRAM_ALICE}\n", encoding="utf-8")
+            first.load()
+            second.load()
+            default.load()
+            self.assertEqual(first.completed, {INSTAGRAM_ALICE})
+            self.assertEqual(second.completed, set())
+            self.assertEqual(second.lookup("Alice", "Data Ops"), INSTAGRAM_ALICE)
+            self.assertEqual(default.completed, {INSTAGRAM_ALICE})
+            self.assertNotEqual(first.csv_path, second.csv_path)
+
 
 class TestCLI(TestCase):
     def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):

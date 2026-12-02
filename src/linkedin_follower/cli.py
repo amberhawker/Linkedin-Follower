@@ -59,9 +59,9 @@ def main(argv=None) -> int:
         "https://ai.hatz.ai/v1/chat/completions", api_key, "anthropic.claude-haiku-4-5"
     )
     platform = PLATFORMS[args.platform]
-    state = RunState(args.state_dir, platform)
+    state = RunState(args.state_dir, platform, profile_dir=args.profile_dir)
     browser = BrowserDriver(
-        adapter, profile_dir=args.profile_dir or state.profile_dir, platform=platform,
+        adapter, profile_dir=state.profile_dir, platform=platform,
         chrome_path=args.chrome_path, headless=args.headless,
         login_timeout=0 if args.no_login_wait or args.headless else 300,
     )
