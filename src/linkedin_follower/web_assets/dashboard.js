@@ -104,10 +104,18 @@ async function listRuns(selected) {
 function select(item) {
     if (socket) socket.close();
     socket = null;
+    if (item?.id !== run?.id) byId('workbook').value = '';
     run = item;
     login = null;
     control = false;
     dirty = false;
+    if (item) {
+        const {platform, organization_column, skip_columns, stop_column} = item.options;
+        setup.elements.platform.value = platform;
+        setup.elements.organization_column.value = organization_column;
+        setup.elements.skip_columns.value = skip_columns.join(', ');
+        setup.elements.stop_column.value = stop_column;
+    }
     clearFrame();
     profiles.clear();
     byId('profiles').replaceChildren();
