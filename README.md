@@ -56,6 +56,12 @@ I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, the
 
 Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, then open `http://YOUR_TAILSCALE_IP:8765` from another device on my tailnet. I don't expose the port publicly.
 
+## Docker
+
+On my Mac I start Docker Desktop, run `cp .env.example .env`, and set `WEB_PASSWORD` and `HATZ_API_KEY` in `.env`. Then I run `docker compose up --build` and open [localhost:8765](http://localhost:8765). When Chrome asks me to sign in, I use **Take control** in the live view, then **Recheck login**.
+
+Compose keeps my Chrome login and run history in named volumes. For Tailscale I add `FOLLOWER_BIND_IP=YOUR_TAILSCALE_IP` to `.env` and open `http://YOUR_TAILSCALE_IP:8765` instead. I keep it off the public internet.
+
 ## Hacking on it
 
 Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.
