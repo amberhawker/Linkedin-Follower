@@ -33,7 +33,7 @@ python run.py --help
 python run.py --input outreach.xlsx --organization-column Company --skip-columns Phone Notes --stop-column "Data Confidence" --engines brave duckduckgo
 ```
 
-- Defaults: read `data/unenriched.xlsx`, use `Organization` for company names, skip `Phone`, and stop scanning at `Data Confidence`. Set `--stop-column ""` to scan all columns; pass `--skip-columns` with no values to skip none.
+- Defaults: read `data/unenriched.xlsx`, use `Organization` for company names, skip `Phone`, and stop scanning at `Data Confidence`. Pass `--stop-column=` to scan all columns (for example, `.\run.ps1 --stop-column=`). Use this single-argument form on Windows PowerShell 5.1, which drops a separate empty argument. Pass `--skip-columns` with no values to skip none.
 - Chrome normally opens a window. On the first run that needs it, sign in to LinkedIn in that window; processing resumes when the LinkedIn feed opens. Sign in again when the session expires. Use `--no-login-wait` to fail rather than wait for manual login.
 - Stagehand locates standard Chrome installs on Windows/macOS and looks in `PATH` on Linux. Use `--chrome-path` or `CHROME_PATH` for a custom executable. Set `--profile-dir` or `CHROME_PROFILE_DIR` for a different dedicated profile; the default is `chrome_profile` in the state directory. Do not reuse a Chrome profile that is already open elsewhere.
 - Use `--headless` or `CHROME_HEADLESS=1` only with a profile that is already signed in. Headed mode on Linux needs a graphical session; start the worker with the appropriate `DISPLAY` or `WAYLAND_DISPLAY` environment for that session.

@@ -10,6 +10,7 @@ import pandas as pd
 
 from linkedin_follower.Enrich import Enrichinator, Person
 from linkedin_follower.browser_driver import BrowserSession, ConnectionStatus
+from linkedin_follower.cli import parse_args
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import FEED_URL, ensure_login
 from linkedin_follower.state import RunState, profile_url
@@ -60,6 +61,9 @@ class TestProfiles(TestCase):
             runner = Enrichinator(None, None, None, RunState(path.parent), input_path=path,
                                   org_name="Company", skip_cols=["Ignore"], break_name="End")
             self.assertEqual(runner.import_data(), [Person("Anne-Marie Nott", "Data Ops")])
+
+    def test_stop_column_accepts_inline_empty_value(self):
+        self.assertEqual(parse_args(["--stop-column=", "--engines", "brave"]).stop_column, "")
 
     def test_search_uses_requested_backends(self):
         search = SearchScraper(["brave", "duckduckgo"])

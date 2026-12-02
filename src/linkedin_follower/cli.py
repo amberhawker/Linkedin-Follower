@@ -13,7 +13,7 @@ def parse_args(argv=None):
     parser.add_argument("--organization-column", default="Organization")
     parser.add_argument("--skip-columns", nargs="*", default=["Phone"], metavar="COLUMN")
     parser.add_argument("--stop-column", default="Data Confidence",
-                        help="stop scanning at this column; set to an empty string to scan all columns")
+                        help="stop scanning at this column; pass --stop-column= to scan all columns")
     parser.add_argument("--engines", nargs="+", metavar="ENGINE",
                         default=["brave", "duckduckgo", "google", "yandex", "yahoo"])
     parser.add_argument("--state-dir", type=Path, default=Path("data"),
