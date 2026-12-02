@@ -96,7 +96,7 @@ function draw(event) {
 async function listRuns(selected) {
     const result = await api('/api/runs');
     active = result.active;
-    const id = selected ?? run?.id ?? active ?? result.runs[0]?.id;
+    const id = selected ?? run?.id ?? active ?? result.runs.find(item => item.state !== 'ready')?.id;
     history.replaceChildren(new Option('No run', ''));
     for (const item of result.runs) {
         history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}`, item.id));
@@ -108,18 +108,9 @@ async function listRuns(selected) {
 function select(item) {
     if (socket) socket.close();
     socket = null;
-    if (item?.id !== run?.id) byId('workbook').value = '';
     run = item;
     login = null;
     control = false;
-    dirty = false;
-    if (item) {
-        const {platform, organization_column, skip_columns, stop_column} = item.options;
-        setup.elements.platform.value = platform;
-        setup.elements.organization_column.value = organization_column;
-        setup.elements.skip_columns.value = skip_columns.join(', ');
-        setup.elements.stop_column.value = stop_column;
-    }
     clearFrame();
     profiles.clear();
     byId('profiles').replaceChildren();
@@ -197,7 +188,9 @@ setup.addEventListener('submit', event => {
         if (!workbook || !workbook.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an .xlsx workbook.');
         const params = new URLSearchParams(new FormData(setup));
         const ready = await api(`/api/runs?${params}`, {method: 'POST', body: workbook});
-        select(await listRuns(ready.id));
+        const item = await listRuns(ready.id);
+        dirty = false;
+        select(item);
         byId('notice').textContent = 'Workbook ready.';
     });
 });
@@ -208,7 +201,19 @@ byId('start').onclick = () => action(async () => {
 byId('stop').onclick = () => action(async () => {
     run = await api(`/api/runs/${run.id}/stop`, {method: 'POST'});
 });
-history.onchange = () => action(async () => select(await listRuns(history.value)));
+history.onchange = () => action(async () => {
+    const item = await listRuns(history.value);
+    if (item && item.id !== run?.id) {
+        const {platform, organization_column, skip_columns, stop_column} = item.options;
+        byId('workbook').value = '';
+        setup.elements.platform.value = platform;
+        setup.elements.organization_column.value = organization_column;
+        setup.elements.skip_columns.value = skip_columns.join(', ');
+        setup.elements.stop_column.value = stop_column;
+        dirty = false;
+    }
+    select(item);
+});
 
 function send(event) {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
