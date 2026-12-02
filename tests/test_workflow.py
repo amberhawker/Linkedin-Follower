@@ -25,6 +25,13 @@ class TestProfiles(TestCase):
                     "https://linkedin.com@fake.test/in/alice", "https://linkedin.com/in/alice/more"):
             self.assertIsNone(profile_url(url))
 
+    def test_profile_url_canonicalizes_percent_encoding(self):
+        expected = "https://www.linkedin.com/in/jos%C3%A9/"
+        self.assertEqual(profile_url("https://www.linkedin.com/in/josé"), expected)
+        self.assertEqual(profile_url("https://www.linkedin.com/in/%6Aos%c3%a9/"), expected)
+        for slug in ("jose%2fother", "%2e%2e", "%ff", "jose%zz"):
+            self.assertIsNone(profile_url(f"https://www.linkedin.com/in/{slug}/"))
+
     def test_legacy_and_new_state(self):
         with TemporaryDirectory() as directory:
             state = RunState(Path(directory))

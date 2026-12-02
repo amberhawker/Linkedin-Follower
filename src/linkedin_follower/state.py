@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +19,16 @@ def profile_url(value: str) -> str | None:
         r"(?:(?:www|[a-z]{2})\.)?linkedin\.com", parsed.netloc, re.IGNORECASE
     ):
         return None
-    if not re.fullmatch(r"/in/[\w.%~-]+/?", parsed.path) or parsed.path.rstrip("/").endswith(("/.", "/..")):
+    match = re.fullmatch(r"/in/([\w.%~-]+)/?", parsed.path)
+    if match is None:
         return None
-    return f"https://www.linkedin.com{parsed.path.rstrip('/')}/"
+    try:
+        slug = unquote(match[1], errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if slug in {".", ".."} or not re.fullmatch(r"[\w.~-]+", slug):
+        return None
+    return f"https://www.linkedin.com/in/{quote(slug)}/"
 
 
 class RunState:
