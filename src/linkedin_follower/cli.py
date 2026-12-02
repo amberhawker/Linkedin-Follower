@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -40,6 +41,11 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     load_dotenv()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "serve":
+        from linkedin_follower.web import serve
+
+        return serve(argv[1:])
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logger = logging.getLogger(__name__)

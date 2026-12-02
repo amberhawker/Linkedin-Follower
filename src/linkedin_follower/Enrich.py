@@ -60,31 +60,7 @@ class Enrichinator:
         self.break_name = break_name
 
     def import_data(self) -> list[Person]:
-        if not self.input_path.is_file():
-            raise FileNotFoundError(f"Spreadsheet not found: {self.input_path}")
-        sheet = pd.read_excel(self.input_path)
-        if sheet.empty:
-            return []
-        if self.org_name not in sheet.columns:
-            raise ValueError(f"Required organization column {self.org_name!r} not found in {self.input_path}")
-        people: dict[Person, None] = {}
-        for _, row in sheet.iterrows():
-            org = row[self.org_name]
-            if pd.isna(org) or not str(org).strip():
-                continue
-
-            for column, value in row.items():
-                if column == self.break_name:
-                    break
-                if column == self.org_name or column in self.skip_cols or pd.isna(value):
-                    continue
-                for entry in str(value).split(","):
-                    name = entry.partition("(")[0].strip()
-                    lowered = name.lower()
-                    if not name or lowered in {"-", "nan", "not"} or lowered.startswith("not ") or ")" in name:
-                        continue
-                    people[Person(name, str(org).strip())] = None
-        return list(people)
+        return read_people(self.input_path, self.org_name, self.skip_cols, self.break_name)
 
     async def _search(
         self, people: list[Person], states: dict[str, RunState], queue: asyncio.Queue,
@@ -239,3 +215,31 @@ class Enrichinator:
                 task.cancel()
             await asyncio.gather(workers, *tasks, stopper, return_exceptions=True)
         return RunResult(tuple(completed), stop_reason, tuple(stopped_platforms))
+
+
+def read_people(input_path: Path, org_name: str, skip_cols: set[str], break_name: str) -> list[Person]:
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Spreadsheet not found: {input_path}")
+    sheet = pd.read_excel(input_path)
+    if sheet.empty:
+        return []
+    if org_name not in sheet.columns:
+        raise ValueError(f"Required organization column {org_name!r} not found in {input_path}")
+    people: dict[Person, None] = {}
+    for _, row in sheet.iterrows():
+        org = row[org_name]
+        if pd.isna(org) or not str(org).strip():
+            continue
+
+        for column, value in row.items():
+            if column == break_name:
+                break
+            if column == org_name or column in skip_cols or pd.isna(value):
+                continue
+            for entry in str(value).split(","):
+                name = entry.partition("(")[0].strip()
+                lowered = name.lower()
+                if not name or lowered in {"-", "nan", "not"} or lowered.startswith("not ") or ")" in name:
+                    continue
+                people[Person(name, str(org).strip())] = None
+    return list(people)

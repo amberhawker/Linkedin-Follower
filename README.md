@@ -50,6 +50,14 @@ Profile matches go in `data/<platform>/urlcache.json`. Completion history goes i
 
 Exit codes: `0` = finished (individual profiles can still fail or have no match); `1` = runtime error; `2` = missing Hatz key or invalid options; `3` = at least one platform stopped early; `130` = interrupted. Completed work is saved even if the run stops early.
 
+## Run it from another computer
+
+I run the dashboard and headed Chrome together on the machine with my Chrome profiles. Set a long, unique `WEB_PASSWORD` in `.env` (keep `HATZ_API_KEY` there too), then run `python run.py serve` and open `http://127.0.0.1:8765`. For local-only use without a password, explicitly pass `--host 127.0.0.1`.
+
+To reach it over Tailscale, start it with `python run.py serve --host YOUR_TAILSCALE_IP`, then open `http://YOUR_TAILSCALE_IP:8765` from another device on your tailnet. You can set `WEB_HOST` and `WEB_PORT` in `.env` instead. Binding to `0.0.0.0` listens on every interface, so only use that with a firewall that limits access to trusted devices. Don't expose this port to the public internet.
+
+Upload and validate the workbook, then hit **Start**. The live tab is view-only until sign-in is required. Use **Take control** to sign into Chrome, then click **I'm logged in, recheck** to hand it back. The dashboard keeps one run active at a time and saves run history and uploads in `data/web/` (or under `--state-dir`). Downloads and Chrome credentials are not part of the run history; treat the workbook and results as private.
+
 ## Hacking on it
 
 Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.
