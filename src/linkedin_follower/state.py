@@ -113,7 +113,11 @@ class RunState:
                 account = RunState(self.root, self.platform)
                 account.load()
             if url in account._legacy_completed:
-                account.mark_completed(url, name)
+                try:
+                    account.mark_completed(url, name)
+                except OSError:
+                    logger.warning("Could not migrate legacy completion; leaving its cache entry unchanged.")
+                    return
         self.cache[url] = {"name": name, "organization": organization}
         self._write_cache()
 

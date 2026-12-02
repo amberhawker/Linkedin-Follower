@@ -237,6 +237,32 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run_parallel(), RunResult((other_todd,)))
             process.assert_awaited_once_with(other_todd)
 
+    async def test_read_only_default_history_does_not_abort_alternate_run(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            default = runner.state
+            default.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            runner.state = RunState(root, profile_dir=root / "alternate")
+            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.hatz.chud_ai.return_value = TODD
+            open_file = Path.open
+
+            def open_with_read_only_history(path, mode="r", *args, **kwargs):
+                if path == default.csv_path and mode == "a":
+                    raise PermissionError("Default history is read-only")
+                return open_file(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", open_with_read_only_history):
+                with self.assertLogs("linkedin_follower.state", level="WARNING"):
+                    self.assertEqual(await runner.run_parallel(), RunResult((TODD,)))
+            process.assert_awaited_once_with(TODD)
+            default.load()
+            self.assertEqual(default.completed, {TODD})
+            self.assertIsNone(default.lookup("Todd", "Data Ops"))
+
     async def test_stop_cancels_active_item_and_closes_browser(self):
         entered = asyncio.Event()
         stop = asyncio.Event()
