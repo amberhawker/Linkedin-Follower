@@ -1,7 +1,8 @@
 import io
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 import pandas as pd
@@ -10,9 +11,39 @@ from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
 from linkedin_follower.web import COOKIE, create_app, serve
+from linkedin_follower.web_runs import RunManager, RunOptions
 
 ORIGIN = {"Origin": "http://testserver"}
 TODD_URL = "https://www.instagram.com/todd/"
+
+
+class TestRunManager(IsolatedAsyncioTestCase):
+    async def test_sqlite_errors_do_not_reserve_the_active_run_slot(self):
+        async def finish(*args):
+            return RunResult()
+
+        directory = self.enterContext(TemporaryDirectory())
+        manager = RunManager(Path(directory), finish)
+        self.addAsyncCleanup(manager.close)
+        options = RunOptions("linkedin", "Organization", ["Phone"], "Data Confidence")
+        first = manager.store.new("first", options, 1)
+        second = manager.store.new("second", options, 1)
+
+        with patch.object(manager.store, "update", side_effect=sqlite3.OperationalError("database locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                manager.start(first)
+        self.assertIsNone(manager.run_id)
+        self.assertEqual(manager.store.get("first")["state"], "ready")
+
+        manager.start(first)
+        with patch.object(manager.store, "update", side_effect=sqlite3.OperationalError("database locked")):
+            with self.assertLogs("linkedin_follower.web_runs", level="ERROR"):
+                await manager.task
+        self.assertIsNone(manager.run_id)
+
+        manager.start(second)
+        await manager.task
+        self.assertEqual(manager.store.get("second")["state"], "finished")
 
 
 class TestWeb(TestCase):

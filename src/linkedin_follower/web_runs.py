@@ -117,9 +117,9 @@ class RunManager:
             listener.set()
 
     def start(self, run):
+        self.store.update(run["id"], "running")
         self.run_id = run["id"]
         self.stop_event = asyncio.Event()
-        self.store.update(self.run_id, "running")
         self.task = asyncio.create_task(self.run(run))
         self.changed()
 
@@ -164,11 +164,18 @@ class RunManager:
             logger.error("Web run failed (%s).", type(exc).__name__)
             publish({"type": "log", "message": "Run failed. Check the worker terminal for details."})
         finally:
-            await self.live.close()
-            self.live = None
-            self.store.update(run_id, state, completed, stopped_platforms)
-            self.run_id = None
-            self.changed()
+            try:
+                await self.live.close()
+            finally:
+                try:
+                    self.store.update(run_id, state, completed, stopped_platforms)
+                except sqlite3.Error:
+                    logger.error("Could not save the final run state.")
+                finally:
+                    self.live = None
+                    self.run_id = None
+                    self.stop_event = None
+                    self.changed()
 
     async def close(self):
         if self.task and not self.task.done():
