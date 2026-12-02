@@ -144,6 +144,21 @@ class TestProfiles(TestCase):
             self.assertEqual(default.completed, {INSTAGRAM_TODD})
             self.assertNotEqual(first.csv_path, second.csv_path)
 
+    def test_upgrading_shared_cache_keeps_legacy_completion_in_default_account(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "urlcache.json").write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            alternate = RunState(root, profile_dir=root / "alternate")
+            alternate.load()
+            alternate.remember(TODD, "Todd", "Data Ops")
+            alternate.load()
+            self.assertEqual(alternate.completed, set())
+            default = RunState(root)
+            default.load()
+            self.assertEqual(default.completed, {TODD})
+            self.assertEqual(default.lookup("Todd", "Data Ops"), TODD)
+
 
 class TestCLI(TestCase):
     def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):
@@ -190,6 +205,37 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult())
             process.assert_awaited_once_with(TODD)
             self.assertEqual(statuses[-1].status, "already_completed")
+
+    async def test_rediscovered_legacy_profile_stays_completed_after_cache_upgrade(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.hatz.chud_ai.return_value = TODD
+
+            statuses = []
+            await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual([event.status for event in statuses], ["searching", "already_completed"])
+            statuses.clear()
+            await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual([event.status for event in statuses], ["already_completed"])
+            runner.engine.search_profile.assert_called_once()
+            process.assert_not_awaited()
+
+    async def test_legacy_completion_does_not_transfer_to_a_different_url(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            other_todd = "https://www.linkedin.com/in/todd-at-data-ops/"
+            runner.engine.search_profile.return_value = [{"href": other_todd}]
+            runner.hatz.chud_ai.return_value = other_todd
+
+            self.assertEqual(await runner.run_parallel(), RunResult((other_todd,)))
+            process.assert_awaited_once_with(other_todd)
 
     async def test_stop_cancels_active_item_and_closes_browser(self):
         entered = asyncio.Event()
