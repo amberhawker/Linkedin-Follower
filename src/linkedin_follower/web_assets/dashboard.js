@@ -1,0 +1,263 @@
+const byId = id => document.getElementById(id);
+const setup = byId('setup');
+const history = byId('history');
+const canvas = byId('chrome');
+const ctx = canvas.getContext('2d');
+const profiles = new Map();
+let run = null, active = null, socket = null, login = null, control = false;
+let frame = null, frameVersion = 0, dirty = false, pending = false;
+
+async function api(path, options) {
+    const response = await fetch(path, options);
+    if (response.status === 401) {
+        location.href = '/login';
+        throw new Error('Sign in first.');
+    }
+    if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(typeof error.detail === 'string' ? error.detail : 'The request failed.');
+    }
+    return response.json();
+}
+
+function pretty(value) {
+    return value ? value.replaceAll('_', ' ') : '—';
+}
+
+function render() {
+    byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
+    byId('run-platform').textContent = run?.options.platform ?? '—';
+    byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
+    byId('run-state').textContent = run ? pretty(run.state) : 'Idle';
+    byId('summary').textContent = run
+        ? `Total · ${run.people} people · ${run.completed} done` +
+          (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
+        : 'Total · 0 people · 0 done';
+    byId('start').disabled = pending || dirty || active !== null || run?.state !== 'ready';
+    byId('stop').disabled = pending || active === null || run?.id !== active || run.state !== 'running';
+    byId('export').hidden = !run || run.state === 'ready';
+    if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
+    byId('mode').textContent = control ? 'Control active' : 'View only';
+    byId('control').disabled = !login || !frame;
+    byId('control').textContent = control ? 'Release control' : 'Take control';
+    byId('control').setAttribute('aria-pressed', String(control));
+    byId('recheck').disabled = !login;
+    byId('login-status').hidden = !login;
+    byId('login-status').textContent = login ? `${login} login required` : '';
+}
+
+function appendLog(message) {
+    const line = document.createElement('li');
+    line.textContent = message;
+    byId('log').prepend(line);
+    if (byId('log').children.length > 100) byId('log').lastChild.remove();
+}
+
+function updateProfile(event) {
+    const { name, organization } = event.person;
+    const label = pretty(event.status);
+    const key = JSON.stringify([name, organization, event.platform]);
+    let row = profiles.get(key);
+    if (!row) {
+        row = byId('profiles').insertRow();
+        for (const value of [name, organization, pretty(event.platform), label]) {
+            row.insertCell().textContent = value;
+        }
+        profiles.set(key, row);
+    }
+    row.cells[3].textContent = label;
+    appendLog(`${pretty(event.platform)} · ${name} · ${label}`);
+}
+
+function clearFrame() {
+    frame = null;
+    frameVersion++;
+    canvas.hidden = true;
+    byId('placeholder').hidden = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function draw(event) {
+    const version = ++frameVersion;
+    const img = new Image();
+    img.onload = () => {
+        if (version !== frameVersion) return;
+        frame = event;
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        ctx.drawImage(img, 0, 0);
+        byId('placeholder').hidden = true;
+        canvas.hidden = false;
+        render();
+    };
+    img.src = `data:image/jpeg;base64,${event.jpeg}`;
+}
+
+async function listRuns(selected) {
+    const result = await api('/api/runs');
+    active = result.active;
+    const id = selected ?? run?.id ?? active ?? result.runs.find(item => item.state !== 'ready')?.id;
+    history.replaceChildren(new Option('No run', ''));
+    for (const item of result.runs) {
+        history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}`, item.id));
+    }
+    history.value = id ?? '';
+    return result.runs.find(item => item.id === id) ?? null;
+}
+
+function select(item) {
+    if (socket) socket.close();
+    socket = null;
+    run = item;
+    login = null;
+    control = false;
+    clearFrame();
+    profiles.clear();
+    byId('profiles').replaceChildren();
+    byId('log').replaceChildren();
+    render();
+    if (!item) return;
+    const url = new URL(`/ws/${item.id}`, location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const connection = new WebSocket(url);
+    socket = connection;
+    connection.onmessage = ({ data }) => {
+        if (socket !== connection) return;
+        const event = JSON.parse(data);
+        switch (event.type) {
+        case 'run':
+            if (run.state !== event.run.state || active !== event.active) {
+                listRuns(run.id).catch(() => {});
+            }
+            run = event.run;
+            active = event.active;
+            break;
+        case 'status': updateProfile(event); break;
+        case 'log': appendLog(event.message); break;
+        case 'frame': draw(event); return;
+        case 'frame_clear': clearFrame(); break;
+        case 'login_required':
+            login = event.platform;
+            appendLog(`${login} · login required`);
+            break;
+        case 'login_closed':
+            login = null;
+            control = false;
+            break;
+        case 'control':
+            control = event.enabled;
+            if (control) canvas.focus();
+            break;
+        }
+        render();
+    };
+    connection.onclose = () => {
+        if (socket !== connection) return;
+        login = null;
+        control = false;
+        clearFrame();
+        render();
+        setTimeout(async () => {
+            if (socket === connection) await action(async () => select(await listRuns(item.id)));
+        }, 1500);
+    };
+}
+
+async function action(operation) {
+    pending = true;
+    render();
+    byId('notice').textContent = '';
+    try {
+        await operation();
+    } catch (error) {
+        byId('notice').textContent = error.message;
+    } finally {
+        pending = false;
+        render();
+    }
+}
+
+setup.addEventListener('input', () => {
+    dirty = true;
+    render();
+});
+setup.addEventListener('submit', event => {
+    event.preventDefault();
+    action(async () => {
+        const workbook = byId('workbook').files[0];
+        if (!workbook || !workbook.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an .xlsx workbook.');
+        const params = new URLSearchParams(new FormData(setup));
+        const ready = await api(`/api/runs?${params}`, {method: 'POST', body: workbook});
+        const item = await listRuns(ready.id);
+        dirty = false;
+        select(item);
+        byId('notice').textContent = 'Workbook ready.';
+    });
+});
+byId('start').onclick = () => action(async () => {
+    run = await api(`/api/runs/${run.id}/start`, {method: 'POST'});
+    active = run.id;
+});
+byId('stop').onclick = () => action(async () => {
+    run = await api(`/api/runs/${run.id}/stop`, {method: 'POST'});
+});
+history.onchange = () => action(async () => {
+    const item = await listRuns(history.value);
+    if (item && item.id !== run?.id) {
+        const {platform, organization_column, skip_columns, stop_column} = item.options;
+        byId('workbook').value = '';
+        setup.elements.platform.value = platform;
+        setup.elements.organization_column.value = organization_column;
+        setup.elements.skip_columns.value = skip_columns.join(', ');
+        setup.elements.stop_column.value = stop_column;
+        dirty = false;
+    }
+    select(item);
+});
+
+function send(event) {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+}
+
+byId('control').onclick = () => send({type: 'control', enabled: !control});
+byId('recheck').onclick = () => send({type: 'recheck'});
+for (const [dom, kind] of [['pointerdown', 'mousePressed'], ['pointerup', 'mouseReleased'],
+    ['pointermove', 'mouseMoved'], ['wheel', 'mouseWheel']]) {
+    canvas.addEventListener(dom, event => {
+        if (!control || !frame || (dom.startsWith('pointer') && dom !== 'pointermove' && event.button !== 0)) return;
+        event.preventDefault();
+        if (dom === 'pointerdown') {
+            canvas.focus();
+            canvas.setPointerCapture(event.pointerId);
+        }
+        const rect = canvas.getBoundingClientRect();
+        send({type: 'mouse', kind, x: (event.clientX - rect.left) * frame.width / rect.width,
+            y: (event.clientY - rect.top) * frame.height / rect.height,
+            button: event.button, buttons: event.buttons, deltaX: event.deltaX, deltaY: event.deltaY});
+    }, {passive: false});
+}
+
+for (const [dom, kind] of [['keydown', 'keyDown'], ['keyup', 'keyUp']]) {
+    canvas.addEventListener(dom, event => {
+        if (!control) return;
+        if (event.key === 'Escape' && dom === 'keydown') {
+            event.preventDefault();
+            send({type: 'control', enabled: false});
+        } else if (!(event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            if (event.key.length === 1 && dom === 'keydown') {
+                send({type: 'text', text: event.key});
+            } else if (event.key.length !== 1) {
+                send({type: 'key', kind, key: event.key, code: event.code, keyCode: event.keyCode,
+                    modifiers: (event.altKey ? 1 : 0) | (event.shiftKey ? 8 : 0)});
+            }
+        }
+    });
+}
+canvas.addEventListener('paste', event => {
+    if (!control) return;
+    event.preventDefault();
+    send({type: 'text', text: event.clipboardData.getData('text/plain').slice(0, 1024)});
+});
+
+action(async () => select(await listRuns()));

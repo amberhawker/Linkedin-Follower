@@ -50,6 +50,12 @@ Profile matches go in `data/<platform>/urlcache.json`. Completion history goes i
 
 Exit codes: `0` = finished (individual profiles can still fail or have no match); `1` = runtime error; `2` = missing Hatz key or invalid options; `3` = at least one platform stopped early; `130` = interrupted. Completed work is saved even if the run stops early.
 
+## Run it from another computer
+
+I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.
+
+Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, then open `http://YOUR_TAILSCALE_IP:8765` from another device on my tailnet. I don't expose the port publicly.
+
 ## Hacking on it
 
 Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.
