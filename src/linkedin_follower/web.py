@@ -320,6 +320,17 @@ def input_command(event):
             kind = event.get("kind")
             if kind in ("mousePressed", "mouseReleased", "mouseMoved", "mouseWheel") and numeric("x") and numeric("y"):
                 params = {"type": kind, "x": event["x"], "y": event["y"]}
+                buttons = event.get("buttons")
+                held = ((1, "left"), (2, "right"), (4, "middle"), (8, "back"), (16, "forward"))
+                if type(buttons) is int and 0 <= buttons <= 31:
+                    params["buttons"] = buttons
+                    if kind == "mouseMoved":
+                        button = event.get("button")
+                        changed = ("left", "middle", "right", "back", "forward")
+                        if type(button) is int and 0 <= button < len(changed):
+                            params["button"] = changed[button]
+                        else:
+                            params["button"] = next((name for mask, name in held if buttons & mask), "none")
                 if kind in ("mousePressed", "mouseReleased"):
                     params.update(button="left", clickCount=1)
                 elif kind == "mouseWheel":

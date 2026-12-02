@@ -224,7 +224,7 @@ for (const [dom, kind] of [['pointerdown', 'mousePressed'], ['pointerup', 'mouse
         const rect = canvas.getBoundingClientRect();
         send({type: 'mouse', kind, x: (event.clientX - rect.left) * frame.width / rect.width,
             y: (event.clientY - rect.top) * frame.height / rect.height,
-            deltaX: event.deltaX, deltaY: event.deltaY});
+            button: event.button, buttons: event.buttons, deltaX: event.deltaX, deltaY: event.deltaY});
     }, {passive: false});
 }
 

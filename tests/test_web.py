@@ -10,11 +10,24 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
-from linkedin_follower.web import COOKIE, create_app, serve
+from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
 ORIGIN = {"Origin": "http://testserver"}
 TODD_URL = "https://www.instagram.com/todd/"
+
+
+class TestChromeInput(TestCase):
+    def test_mouse_move_carries_held_button_for_a_drag(self):
+        event = {"type": "mouse", "kind": "mouseMoved", "x": 35, "y": 40, "button": -1, "buttons": 1}
+        self.assertEqual(input_command(event), (
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": 35, "y": 40, "button": "left", "buttons": 1},
+        ))
+        self.assertEqual(input_command({**event, "buttons": 0}), (
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": 35, "y": 40, "button": "none", "buttons": 0},
+        ))
 
 
 class TestRunManager(IsolatedAsyncioTestCase):
