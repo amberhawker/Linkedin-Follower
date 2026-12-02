@@ -1,7 +1,9 @@
 services:
   follower:
     build: .
-    env_file: .env
+    env_file:
+      - path: .env
+        format: raw
     environment:
       CHROME_PATH: /usr/local/bin/follower-chromium
       CHROME_PROFILE_DIR: /home/follower/chromium

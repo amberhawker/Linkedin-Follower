@@ -60,6 +60,8 @@ Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, the
 
 On my Mac I start Docker Desktop, run `cp .env.example .env`, and set `WEB_PASSWORD` and `HATZ_API_KEY` in `.env`. Then I run `docker compose up --build` and open [localhost:8765](http://localhost:8765). When Chrome asks me to sign in, I use **Take control** in the live view, then **Recheck login**.
 
+I use Docker Compose 2.30.0 or newer and leave `WEB_PASSWORD` unquoted in `.env` so characters like `$` are passed through literally.
+
 Compose keeps my Chrome login and run history in named volumes. For Tailscale I add `FOLLOWER_BIND_IP=YOUR_TAILSCALE_IP` to `.env` and open `http://YOUR_TAILSCALE_IP:8765` instead. I keep it off the public internet.
 
 ## Hacking on it
