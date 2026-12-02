@@ -69,13 +69,22 @@ class BrowserSession:
         )
         return result.data
 
+    async def _redirect_outcome(self, url: str) -> str | None:
+        current = profile_url(await self.page.url())
+        if current == url:
+            return None
+        if current is not None:
+            logger.warning("Chrome redirected to a different profile; skipping the requested profile.")
+            return "stale_profile"
+        logger.warning("Chrome left the profile page; check the LinkedIn session.")
+        return "blocked"
+
     async def process(self, url: str) -> str:
         try:
             await self.page.goto(url, wait_until="domcontentloaded")
             await asyncio.sleep(2)
-            if profile_url(await self.page.url()) != url:
-                logger.warning("Chrome was redirected away from the requested profile; check the LinkedIn session.")
-                return "blocked"
+            if redirect_outcome := await self._redirect_outcome(url):
+                return redirect_outcome
             status = await self._status()
             if status.hit_limit:
                 return "blocked"
@@ -85,8 +94,8 @@ class BrowserSession:
             for _ in range(5):
                 await self.stagehand.act(CONNECT_INSTRUCTION, page=self.page)
                 await asyncio.sleep(2)
-                if profile_url(await self.page.url()) != url:
-                    return "blocked"
+                if redirect_outcome := await self._redirect_outcome(url):
+                    return redirect_outcome
                 status = await self._status()
                 if status.hit_limit:
                     return "blocked"

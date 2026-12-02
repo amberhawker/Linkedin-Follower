@@ -1,6 +1,6 @@
 # LinkedIn Follower
 
-Finds LinkedIn profiles for names in a spreadsheet, then processes connection requests in a dedicated Chrome profile. Use an account you control and follow LinkedIn's rules. The run stops if it detects an invitation limit, an email requirement, or a navigation away from the profile page.
+Finds LinkedIn profiles for names in a spreadsheet, then processes connection requests in a dedicated Chrome profile. Use an account you control and follow LinkedIn's rules. The run stops if it detects an invitation limit, an email requirement, or a redirect away from LinkedIn profiles. If a URL redirects to a different profile, the worker discards the cached match and continues without acting on the new profile.
 
 ## Install
 

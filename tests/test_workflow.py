@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pandas as pd
 
@@ -158,12 +158,38 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         page.goto.assert_awaited_with(FEED_URL, wait_until="domcontentloaded")
 
     async def test_already_pending_does_not_click(self):
-        from unittest.mock import patch
-
         page = AsyncMock()
         page.url.return_value = ALICE
         stagehand = AsyncMock()
         stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
             self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "already_connected_or_pending")
+        stagehand.act.assert_not_awaited()
+
+    async def test_redirect_to_different_profile_clears_cache_and_continues(self):
+        page = AsyncMock()
+        page.url.side_effect = [SAM, SAM]
+        stagehand = AsyncMock()
+        stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
+        browser = BrowserSession(stagehand, page)
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, browser.process, [Person("Alice", "Data Ops"), Person("Sam", "Sales")])
+            runner.state.remember(SAM, "Sam", "Sales")
+            statuses = []
+            with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+                self.assertEqual(await runner.run_parallel(on_status=statuses.append), [SAM])
+            runner.state.load()
+            self.assertIsNone(runner.state.lookup("Alice", "Data Ops"))
+            self.assertEqual(runner.state.lookup("Sam", "Sales"), SAM)
+            self.assertEqual([(status.url, status.status) for status in statuses if status.status in
+                              {"failed", "already_connected_or_pending"}],
+                             [(ALICE, "failed"), (SAM, "already_connected_or_pending")])
+            stagehand.act.assert_not_awaited()
+
+    async def test_redirect_to_login_remains_blocked(self):
+        page = AsyncMock()
+        page.url.return_value = "https://www.linkedin.com/login"
+        stagehand = AsyncMock()
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            self.assertEqual(await BrowserSession(stagehand, page).process(ALICE), "blocked")
         stagehand.act.assert_not_awaited()

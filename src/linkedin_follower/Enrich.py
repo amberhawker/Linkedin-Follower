@@ -123,6 +123,9 @@ class Enrichinator:
                 except asyncio.CancelledError:
                     emit(ProfileStatus(person, "interrupted", url))
                     raise
+                if outcome == "stale_profile":
+                    self.state.forget(url)
+                    outcome = "failed"
                 if outcome in {"sent_request", "already_connected_or_pending"}:
                     self.state.mark_completed(url, person.name)
                     completed.append(url)

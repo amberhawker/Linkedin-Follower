@@ -95,8 +95,15 @@ class RunState:
         return None
 
     def remember(self, url: str, name: str, organization: str) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
         self.cache[url] = {"name": name, "organization": organization}
+        self._write_cache()
+
+    def forget(self, url: str) -> None:
+        if self.cache.pop(url, None) is not None:
+            self._write_cache()
+
+    def _write_cache(self) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(mode="w", dir=self.directory, encoding="utf-8", delete=False) as handle:
             temp_path = Path(handle.name)
             try:
