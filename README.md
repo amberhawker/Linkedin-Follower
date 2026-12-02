@@ -1,19 +1,57 @@
-# Linkedin Follower
-by Amber Hawker
+# LinkedIn Follower
 
-Hey! In order to run this program, we just need a few steps from you.
+I built this because I had a spreadsheet of people I wanted to connect with and didn't want to look up every name by hand. It finds profiles and sends a connection request on LinkedIn or follows on Instagram. Give it a spreadsheet and use an account you control.
 
-First, make sure python is installed on your system. You can google this one.
+## Get it running
 
-Afterwards, you need to configure `.env`, there is an example at `.env.example`, and all that is required is an API key from [Hatz](https://hatz.ai).
+Install Python 3.11+ and Google Chrome. From the repo folder, copy `.env.example` to `.env`, fill in your `HATZ_API_KEY`, and put your workbook at `data/unenriched.xlsx`.
 
-You can then put an xlsx file in the `data/` folder, names `unenriched.xlsx`. By default, the program will extract from a table, starting with col "Organization", and exits when it gets to "Data Confidence". You can edit the end col in the Enrich.py file.
+**Windows (PowerShell)**
 
-You may run into virtual environment issues through this process, but I believe in you and the process of `python3 -m venv venv` && sourcing it
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\run.ps1
+```
 
-Run `setup.py`, and login to linkedin when it opens the browser window. If there are errors here, first make sure you have Chrome installed.
+**macOS or Linux**
 
-Then, run `Enrich.py`. The program will first search for all of the names, and then it will one-by-one add them on Linkedin.
-If the program crashes, you can simply restart it, and it will pick up from where it left off.
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+./run.sh
+```
 
-Hope you enjoy! Create an issue or contact me if you need any assistance.
+The launchers also recognize an existing `venv` and accept the same options as `python run.py`. If PowerShell blocks scripts, run `.\.venv\Scripts\python.exe run.py` instead.
+
+## What I usually change
+
+```sh
+python run.py --platform instagram --input outreach.xlsx
+python run.py --input outreach.xlsx --organization-column Company --skip-columns Phone Notes --stop-column "Data Confidence"
+```
+
+LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. If a person has a cached Instagram URL, it can still be followed in LinkedIn mode, and vice versa. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
+
+## Login and saved progress
+
+Sign into Chrome when the app asks; it checks a platform only when there's something to open there. It waits for login on the selected platform in headed mode, but skips cached items on the other platform if you're signed out there. A login wall or an action limit stops that platform, not the rest of the run.
+
+Profile matches go in `data/<platform>/urlcache.json`. Completion history goes in `data/<platform>/accounts/<profile-key>/succeedlist.csv` so using a different Chrome profile won't skip someone the first account followed. Use a different profile directory for each account; switching accounts inside one Chrome profile shares its history. The default profiles are `data/chrome_profile` for LinkedIn and `data/instagram/chrome_profile` for Instagram. LinkedIn still reads the old cache and the default account's old history, including `suceedlist.csv`.
+
+| Option | What it does |
+| --- | --- |
+| `--profile-dir` / `CHROME_PROFILE_DIR` | Use a specific Chrome profile for both platforms in this run. |
+| `--state-dir` | Change the `data` root. |
+| `--chrome-path` / `CHROME_PATH` | Set a custom Chrome executable. |
+| `--headless` / `CHROME_HEADLESS=1` | Run without a window; sign in first. Headed Chrome on Linux needs a graphical session. |
+| `--no-login-wait` | Skip sign-in waits, even on the selected platform. |
+| `--engines brave duckduckgo` | Choose which search engines to try. |
+
+Exit codes: `0` = finished (individual profiles can still fail or have no match); `1` = runtime error; `2` = missing Hatz key or invalid options; `3` = at least one platform stopped early; `130` = interrupted. Completed work is saved even if the run stops early.
+
+## Hacking on it
+
+Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.
+
+Run the offline tests with `PYTHONPATH=src python -m unittest discover -s tests -v`. In PowerShell, set `$env:PYTHONPATH = 'src'` first, then run the same Python command.

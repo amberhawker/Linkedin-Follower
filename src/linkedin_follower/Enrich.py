@@ -1,220 +1,241 @@
-import time, random, os, csv, asyncio, json, uuid, re
+import asyncio
+import logging
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Dict
-from collections import defaultdict
-import requests as rq
+from typing import Literal
 
 import pandas as pd
-from ddgs import DDGS
-from ddgs.exceptions import DDGSException
-from pydantic import BaseModel, Field
 
-from linkedin_follower.hatz import HatzAdapter
-from linkedin_follower.browser_driver import BrowserDriver
-from linkedin_follower.search_scraper import SearchScraper
+from linkedin_follower.platforms import PLATFORMS
+from linkedin_follower.setup import LoginRequiredError
+from linkedin_follower.state import RunState
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Person:
+    name: str
+    organization: str
+
+
+@dataclass(frozen=True)
+class ProfileStatus:
+    person: Person
+    status: str
+    url: str | None = None
+    platform: str | None = None
+
+
+StatusCallback = Callable[[ProfileStatus], None]
+StopReason = Literal["platform_block", "cancelled"]
+
+
+@dataclass(frozen=True)
+class RunResult:
+    completed_urls: tuple[str, ...] = ()
+    stop_reason: StopReason | None = None
+    stopped_platforms: tuple[str, ...] = ()
+
 
 class Enrichinator:
-    def __init__(self, hatz: HatzAdapter, engine: SearchScraper, browser: BrowserDriver, org_name: str, skip_cols: list[str], break_name: str, suceed_list: str):
+    def __init__(
+        self, hatz, engine, browser, state: RunState, *,
+        input_path: Path = Path("data/unenriched.xlsx"),
+        org_name: str = "Organization",
+        skip_cols: list[str] | None = None,
+        break_name: str = "Data Confidence",
+    ):
         self.hatz = hatz
         self.engine = engine
         self.browser = browser
+        self.state = state
+        self.platform = state.platform
+        self.input_path = input_path.expanduser()
         self.org_name = org_name
-        self.skip_cols = skip_cols
+        self.skip_cols = {"Phone"} if skip_cols is None else set(skip_cols)
         self.break_name = break_name
-        self.suceed_list = suceed_list
 
-
-    def import_data(self):
-        excel_path = Path("data/unenriched.xlsx")
-        if not excel_path.exists():
-            print(f"Error: Required spreadsheet '{excel_path}' does not exist.")
-            print("Please create the 'data' folder and place 'unenriched.xlsx' inside it before running.")
-            return None
-
-        try:
-            unenriched = pd.read_excel(excel_path)
-        except Exception as e:
-            print(f"Error reading Excel file '{excel_path}': {e}")
-            return None
-
-        if unenriched.empty:
-            print(f"Warning: Excel file '{excel_path}' is empty.")
-            return defaultdict(set)
-
-        if self.org_name not in unenriched.columns:
-            print(f"Error: Required organization column '{self.org_name}' not found in '{excel_path}'.")
-            print(f"Available columns: {list(unenriched.columns)}")
-            return None
-
-        dataset = defaultdict(set) # form of: {"company": (unique1, unique2, unique3), ...}
-        for idx, row in unenriched.iterrows():
+    def import_data(self) -> list[Person]:
+        if not self.input_path.is_file():
+            raise FileNotFoundError(f"Spreadsheet not found: {self.input_path}")
+        sheet = pd.read_excel(self.input_path)
+        if sheet.empty:
+            return []
+        if self.org_name not in sheet.columns:
+            raise ValueError(f"Required organization column {self.org_name!r} not found in {self.input_path}")
+        people: dict[Person, None] = {}
+        for _, row in sheet.iterrows():
             org = row[self.org_name]
             if pd.isna(org) or not str(org).strip():
                 continue
 
-            org_str = str(org).strip()
-
-            for colname, val in row.items():
-                if colname == self.org_name: continue
-                if colname in self.skip_cols: continue
-                if colname == self.break_name: break
-                
-                name = row[colname]
-                if pd.isna(name):
-                    continue
-
-                names = str.split(str(name), ",")
-                for nayme in names:
-                    substr = str.partition(str(nayme), "(")
-                    nayme = substr[0].strip()
-
-                    if "not" in nayme.lower(): continue
-                    if ")" in nayme: continue
-                    if "-" in nayme: continue
-                    if "nan" == nayme.lower(): continue
-                    if not nayme: continue
-
-                    dataset[org_str].add(nayme)
-        return dataset
-
-    def get_finished_names(self):
-        names = []
-        path = Path(self.suceed_list)
-        if not path.exists():
-            return names
-        try:
-            with open(path, "r", newline="", encoding="utf-8") as f:
-                reader = csv.reader(f)
-                for row in reader:
-                    if row:
-                        names.append(row[0])
-        except Exception as e:
-            print(f"Warning: Could not read finished names from {path}: {e}")
-        return names
-
-    def build_queries(self, excel):
-        # form of: {"company": [[name, query], []]...}
-        dataset = defaultdict(list)
-        for org in excel.keys():
-            names = list(excel[org])
-            done_names = self.get_finished_names()
-            for done_name in done_names:
-                if done_name in names:
-                    print(f"Removed '{done_name}' from list of users to search for")
-                    excel[org].discard(done_name)
-            for name in excel[org]:
-                dataset[org].append([name, f'linkedin {name} {org}'])
-        return dataset # List of queries
-
-    def _load_cache(self) -> dict:
-        file = Path("./data/urlcache.json")
-        if not file.exists():
-            return {}
-        try:
-            content = file.read_text(encoding="utf-8").strip()
-            if not content:
-                return {}
-            data = json.loads(content)
-            return data if isinstance(data, dict) else {}
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"Warning: Corrupt or unreadable cache file ({file}): {e}. Starting with empty cache.")
-            return {}
-
-    def cache_result(self, url, name):
-        file = Path("./data/urlcache.json")
-        try:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            cache = self._load_cache()
-            cache[url] = name
-            file.write_text(json.dumps(cache, indent=2), encoding="utf-8")
-        except Exception as e:
-            print(f"Warning: Failed to write URL cache ({file}): {e}")
-
-    def check_cache(self, name):
-        cache = self._load_cache()
-        inverted = {v: k for k, v in cache.items()} # name: url
-        return inverted.get(name)
-
-    async def search_worker(self, queries: dict, queue: asyncio.Queue, stop_event: asyncio.Event) -> None:
-        try:
-            for org, people in queries.items():
-                if stop_event.is_set():
-                    print("Stop event detected in search worker, exiting.")
+            for column, value in row.items():
+                if column == self.break_name:
                     break
-                for guy in people:
-                    if stop_event.is_set():
-                        print("Stop event detected in search worker, exiting.")
-                        break
-                    name = guy[0]
-                    query = guy[1]
-
-                    finished_names = self.get_finished_names()
-                    if name in finished_names:
-                        print(f"Skipping: {name}, since it's already been done.")
+                if column == self.org_name or column in self.skip_cols or pd.isna(value):
+                    continue
+                for entry in str(value).split(","):
+                    name = entry.partition("(")[0].strip()
+                    lowered = name.lower()
+                    if not name or lowered in {"-", "nan", "not"} or lowered.startswith("not ") or ")" in name:
                         continue
+                    people[Person(name, str(org).strip())] = None
+        return list(people)
 
-                    cache_url = self.check_cache(name)
-                    if cache_url:
-                        print(f"HIT cache for: {name}")
-                        await queue.put((cache_url, name))
-                    else:
-                        print(f"MISS cache for: {name}")
-                        options = await asyncio.to_thread(self.engine.search_profile, query, stop_event.is_set)
-                        if stop_event.is_set():
-                            break
-                        if not options:
-                            print(f"No profile search results for: {name}")
-                            continue
+    async def _search(
+        self, people: list[Person], states: dict[str, RunState], queue: asyncio.Queue,
+        stop_event: asyncio.Event, stopped_platforms: dict[str, str], emit: StatusCallback,
+    ) -> None:
+        counts = Counter(person.name for person in people)
+        queued = set()
+        selected = self.platform.key
 
-                        chosen_url = await asyncio.to_thread(self.hatz.chud_ai, options, name, org)
-                        if stop_event.is_set():
-                            break
+        def search_stopped() -> bool:
+            return stop_event.is_set() or selected in stopped_platforms
 
-                        if chosen_url and re.search(r"linkedin\.com/in/", chosen_url, re.IGNORECASE):
-                            print(f"Selected URL for {name}: {chosen_url}")
-                            await asyncio.to_thread(self.cache_result, chosen_url, name)
-                            await queue.put((chosen_url, name))
-                        else:
-                            print(f"No valid LinkedIn profile URL chosen for: {name}")
-        except Exception as e:
-            print(f"Search worker encountered an error: {e}")
+        async def enqueue(person: Person, state: RunState, url: str) -> None:
+            platform_key = state.platform.key
+            if skip := stopped_platforms.get(platform_key):
+                emit(ProfileStatus(person, skip, url, platform_key))
+            elif url in state.completed:
+                emit(ProfileStatus(person, "already_completed", url, platform_key))
+            elif url in queued:
+                emit(ProfileStatus(person, "duplicate", url, platform_key))
+            else:
+                queued.add(url)
+                emit(ProfileStatus(person, "queued", url, platform_key))
+                await queue.put((person, state, url))
+
+        for person in people:
+            if stop_event.is_set():
+                return
+            name, org = person.name, person.organization
+            selected_cached = False
+            for key, state in states.items():
+                if url := state.lookup(name, org, allow_legacy=counts[name] == 1):
+                    selected_cached = selected_cached or key == selected
+                    await enqueue(person, state, url)
+            if selected_cached or search_stopped():
+                continue
+            emit(ProfileStatus(person, "searching", platform=selected))
+            options = await asyncio.to_thread(
+                self.engine.search_profile, self.platform.search_query(name, org),
+                search_stopped, platform=self.platform,
+            )
+            if search_stopped():
+                continue
+            url = None
+            if options:
+                chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
+                if search_stopped():
+                    continue
+                url = self.platform.profile_url(chosen) if chosen else None
+                candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
+                if url not in candidates:
+                    url = None
+            if url is None:
+                emit(ProfileStatus(person, "no_match", platform=selected))
+                continue
+            self.state.remember(url, name, org)
+            await enqueue(person, self.state, url)
+        await queue.put(None)
+
+    async def _process(self, queue, stop_event, stopped_platforms, emit, completed) -> None:
+        runtimes = {}
+        sessions = {}
+        async with AsyncExitStack() as stack:
+            while not stop_event.is_set():
+                item = await queue.get()
+                if item is None or stop_event.is_set():
+                    return
+                person, state, url = item
+                platform = state.platform
+                key = platform.key
+                if skip := stopped_platforms.get(key):
+                    emit(ProfileStatus(person, skip, url, key))
+                    continue
+                if key not in sessions:
+                    if state.profile_key not in runtimes:
+                        runtimes[state.profile_key] = await stack.enter_async_context(
+                            self.browser.session(state.profile_dir)
+                        )
+                    runtime = runtimes[state.profile_key]
+                    try:
+                        sessions[key] = await runtime.open_platform(
+                            platform, allow_login_wait=key == self.platform.key,
+                        )
+                    except LoginRequiredError as exc:
+                        logger.warning("%s", exc)
+                        stopped_platforms[key] = "login_required"
+                        emit(ProfileStatus(person, "login_required", url, key))
+                        continue
+                emit(ProfileStatus(person, "processing", url, key))
+                try:
+                    outcome = await sessions[key].process(url)
+                except asyncio.CancelledError:
+                    emit(ProfileStatus(person, "interrupted", url, key))
+                    raise
+                if outcome == "stale_profile":
+                    state.forget(url)
+                    outcome = "failed"
+                if outcome in platform.completed_outcomes:
+                    state.mark_completed(url, person.name)
+                    completed.append(url)
+                emit(ProfileStatus(person, outcome, url, key))
+                if outcome in {"blocked", "login_required"}:
+                    stopped_platforms[key] = "platform_stopped" if outcome == "blocked" else outcome
+
+    async def run_parallel(
+        self, *, stop_event: asyncio.Event | None = None,
+        on_status: StatusCallback | None = None,
+    ) -> RunResult:
+        if stop_event is None:
+            stop_event = asyncio.Event()
+        if stop_event.is_set():
+            return RunResult(stop_reason="cancelled")
+        people = await asyncio.to_thread(self.import_data)
+        if stop_event.is_set():
+            return RunResult(stop_reason="cancelled")
+        if not people:
+            return RunResult()
+        states = {key: self.state.for_platform(platform) for key, platform in PLATFORMS.items()}
+        for state in states.values():
+            state.load()
+        logger.info("Loaded %d person/organization records.", len(people))
+
+        def emit(event: ProfileStatus) -> None:
+            logger.info("%s %s: %s (%s)", event.platform, event.status, event.person.name, event.person.organization)
+            if on_status is not None:
+                on_status(event)
+
+        queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+        completed: list[str] = []
+        stop_reason: StopReason | None = None
+        stopped_platforms: dict[str, str] = {}
+
+        tasks = [
+            asyncio.create_task(self._search(people, states, queue, stop_event, stopped_platforms, emit)),
+            asyncio.create_task(self._process(queue, stop_event, stopped_platforms, emit, completed)),
+        ]
+        workers = asyncio.gather(*tasks)
+        stopper = asyncio.create_task(stop_event.wait())
+        try:
+            done, _ = await asyncio.wait((workers, stopper), return_when=asyncio.FIRST_COMPLETED)
+            if workers in done:
+                await workers
+            if stop_event.is_set():
+                stop_reason = "cancelled"
+            elif stopped_platforms:
+                stop_reason = "platform_block"
         finally:
-            print("Search worker completed, sending completion signal.")
-            await queue.put(None)
-
-    async def run_parallel(self) -> list:
-        excel = self.import_data()
-        if excel is None:
-            print("Enrichment aborted due to spreadsheet errors.")
-            return []
-        if not excel:
-            print("No valid organizations or names found to enrich.")
-            return []
-        print("Data imported from sheet.")
-
-        queries = self.build_queries(excel) # Returns: {"company": [[name, query], []]...}
-        print("Built queries.")
-
-        queue = asyncio.Queue()
-        stop_event = asyncio.Event()
-
-        search_task = asyncio.create_task(self.search_worker(queries, queue, stop_event))
-        browser_task = asyncio.create_task(self.browser.browser_time(queue, stop_event))
-
-        results = await asyncio.gather(search_task, browser_task, return_exceptions=True)
-
-        browser_result = results[1]
-        if isinstance(browser_result, Exception):
-            print(f"Browser task encountered an exception: {browser_result}")
-            connected = []
-        else:
-            connected = browser_result or []
-
-        print(f"Succeeded on: {connected}")
-        if not connected:
-            print("No further connections completed on this run.")
-        print(connected)
-        return connected
-
-    def main(self) -> None:
-        asyncio.run(self.run_parallel())
+            if not all(task.done() for task in tasks):
+                stop_event.set()
+            stopper.cancel()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(workers, *tasks, stopper, return_exceptions=True)
+        return RunResult(tuple(completed), stop_reason, tuple(stopped_platforms))
