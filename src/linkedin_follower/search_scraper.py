@@ -30,6 +30,7 @@ class SearchScraper:
 
     def search_profile(
         self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
+        max_results: int = 5,
     ):
         stop_check = stop_check or (lambda: False)
 
@@ -39,7 +40,7 @@ class SearchScraper:
             if stop_check():
                 return []
             try:
-                results = self.engine.text(query, max_results=5, backend=backend)
+                results = self.engine.text(query, max_results=max_results, backend=backend)
                 profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
                 if profiles:
                     return profiles

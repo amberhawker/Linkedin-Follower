@@ -1,0 +1,66 @@
+import io
+import os
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import AsyncMock, Mock, patch
+
+from linkedin_follower.cli import main, parse_args
+from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
+from linkedin_follower.hatz import HatzAdapter
+from linkedin_follower.platforms import LINKEDIN
+
+TODD = "https://www.linkedin.com/in/todd/"
+AMBER = "https://www.linkedin.com/in/amber/"
+
+
+class TestDiscovery(TestCase):
+    def test_verifier_rejects_missing_or_malformed_evidence(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        hatz._profile_match = Mock(side_effect=['null', '{"name":"Todd"}', '{"name":"Amber","role":"Recruiter"}'])
+        candidate = {"href": AMBER, "body": "Current recruiter at Acme in Toronto"}
+        self.assertIsNone(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"))
+        self.assertIsNone(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"))
+        self.assertEqual(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"), ("Amber", "Recruiter"))
+        self.assertIn("currently holds", hatz._profile_match.call_args.args[0])
+
+    def test_verifies_deduplicates_and_caps_matches(self):
+        search = Mock()
+        search.search_profile.return_value = [
+            {"href": "https://example.com/"},
+            {"href": TODD},
+            {"href": TODD + "?trk=duplicate"},
+            {"href": "https://linkedin.com/in/todd-namesake/"},
+            {"href": AMBER},
+        ]
+        hatz = Mock()
+        hatz.verify_company_profile.side_effect = [("Todd", "Recruiter"), None, ("Amber", "Talent Partner")]
+        options = CompanySearch("Acme", ("recruiter", "talent partner"), "Toronto", 2)
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
+            DiscoveredProfile("Amber", "Acme", "Talent Partner", AMBER),
+        ])
+        search.search_profile.assert_called_once()
+        self.assertEqual(search.search_profile.call_args.args[0], 'site:linkedin.com/in "Acme" "recruiter" "Toronto"')
+        self.assertIs(search.search_profile.call_args.kwargs["platform"], LINKEDIN)
+        self.assertEqual(hatz.verify_company_profile.call_count, 3)
+
+    def test_dry_run_exports_without_constructing_browser(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch(
+            "linkedin_follower.hatz.HatzAdapter", return_value=Mock(aclose=AsyncMock())
+        ), patch("linkedin_follower.cli.discover_profiles", return_value=[
+            DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER)
+        ]), patch("linkedin_follower.browser_driver.BrowserDriver") as browser, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main([
+                "--platform", "linkedin", "--company", "Acme", "--role", "recruiter",
+                "--state-dir", directory, "--dry-run",
+            ]), 0)
+            browser.assert_not_called()
+            self.assertIn("Amber", output.getvalue())
+            self.assertIn(f"Amber,Acme,Recruiter,{AMBER}", (Path(directory) / "company-search.csv").read_text())
+
+    def test_rejects_workbook_input_and_instagram(self):
+        for extra in (["--input", "data.xlsx"], ["--platform", "instagram"]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                parse_args(["--company", "Acme", "--role", "recruiter", *extra])

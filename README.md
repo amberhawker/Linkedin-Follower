@@ -50,6 +50,16 @@ Profile matches go in `data/<platform>/urlcache.json`. Completion history goes i
 
 Exit codes: `0` = finished (individual profiles can still fail or have no match); `1` = runtime error; `2` = missing Hatz key or invalid options; `3` = at least one platform stopped early; `130` = interrupted. Completed work is saved even if the run stops early.
 
+## Find people at a company
+
+I use LinkedIn for this, not Instagram. To check the matches without opening Chrome or sending requests:
+
+```sh
+python run.py --platform linkedin --company "Acme" --role recruiter --role "talent partner" --location Toronto --limit 10 --dry-run
+```
+
+Location is optional. Hatz checks the public search snippets for evidence of a current role; those snippets can be out of date. I get a list and a `company-search.csv` in my state directory (`data/` by default). I leave off `--dry-run` when I want to process the matches instead of using a workbook.
+
 ## Run it from another computer
 
 I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.

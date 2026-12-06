@@ -9,6 +9,7 @@ from typing import Literal
 
 import pandas as pd
 
+from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.setup import LoginRequiredError
 from linkedin_follower.state import RunState
@@ -65,6 +66,7 @@ class Enrichinator:
     async def _search(
         self, people: list[Person], states: dict[str, RunState], queue: asyncio.Queue,
         stop_event: asyncio.Event, stopped_platforms: dict[str, str], emit: StatusCallback,
+        discovered: list[DiscoveredProfile] | None,
     ) -> None:
         counts = Counter(person.name for person in people)
         queued = set()
@@ -85,6 +87,15 @@ class Enrichinator:
                 queued.add(url)
                 emit(ProfileStatus(person, "queued", url, platform_key))
                 await queue.put((person, state, url))
+
+        if discovered is not None:
+            for profile in discovered:
+                if stop_event.is_set():
+                    return
+                self.state.remember(profile.url, profile.name, profile.organization)
+                await enqueue(Person(profile.name, profile.organization), self.state, profile.url)
+            await queue.put(None)
+            return
 
         for person in people:
             if stop_event.is_set():
@@ -168,20 +179,21 @@ class Enrichinator:
     async def run_parallel(
         self, *, stop_event: asyncio.Event | None = None,
         on_status: StatusCallback | None = None,
+        discovered: list[DiscoveredProfile] | None = None,
     ) -> RunResult:
         if stop_event is None:
             stop_event = asyncio.Event()
         if stop_event.is_set():
             return RunResult(stop_reason="cancelled")
-        people = await asyncio.to_thread(self.import_data)
+        people = await asyncio.to_thread(self.import_data) if discovered is None else []
         if stop_event.is_set():
             return RunResult(stop_reason="cancelled")
-        if not people:
+        if not (people if discovered is None else discovered):
             return RunResult()
         states = {key: self.state.for_platform(platform) for key, platform in PLATFORMS.items()}
         for state in states.values():
             state.load()
-        logger.info("Loaded %d person/organization records.", len(people))
+        logger.info("Loaded %d person/organization records.", len(people if discovered is None else discovered))
 
         def emit(event: ProfileStatus) -> None:
             logger.info("%s %s: %s (%s)", event.platform, event.status, event.person.name, event.person.organization)
@@ -194,7 +206,7 @@ class Enrichinator:
         stopped_platforms: dict[str, str] = {}
 
         tasks = [
-            asyncio.create_task(self._search(people, states, queue, stop_event, stopped_platforms, emit)),
+            asyncio.create_task(self._search(people, states, queue, stop_event, stopped_platforms, emit, discovered)),
             asyncio.create_task(self._process(queue, stop_event, stopped_platforms, emit, completed)),
         ]
         workers = asyncio.gather(*tasks)

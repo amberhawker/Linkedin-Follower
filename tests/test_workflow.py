@@ -13,6 +13,7 @@ import pandas as pd
 from linkedin_follower.Enrich import Enrichinator, Person, RunResult
 from linkedin_follower.browser_driver import BrowserSession
 from linkedin_follower.cli import main, parse_args
+from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
@@ -188,6 +189,17 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult())
             process.assert_awaited_once_with(TODD)
             self.assertEqual(statuses[-1].status, "already_completed")
+
+    async def test_discovered_profiles_use_verified_urls_and_completion(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            matches = [DiscoveredProfile("Amber", "Sales", "Recruiter", AMBER)]
+            self.assertEqual(await runner.run_parallel(discovered=matches), RunResult((AMBER,)))
+            self.assertEqual(await runner.run_parallel(discovered=matches), RunResult())
+            process.assert_awaited_once_with(AMBER)
+            runner.import_data.assert_not_called()
+            runner.engine.search_profile.assert_not_called()
 
     async def test_stop_cancels_active_item_and_closes_browser(self):
         entered = asyncio.Event()
