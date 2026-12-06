@@ -32,20 +32,25 @@ class SearchScraper:
         self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
         max_results: int = 5,
     ):
+        return next(self.iter_profile_batches(query, stop_check, platform=platform, max_results=max_results), [])
+
+    def iter_profile_batches(
+        self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
+        max_results: int = 5,
+    ):
         stop_check = stop_check or (lambda: False)
 
         if self._wait(random.uniform(1.5, 3.0), stop_check):
-            return []
+            return
         for attempt, backend in enumerate(self.engines):
             if stop_check():
-                return []
+                return
             try:
                 results = self.engine.text(query, max_results=max_results, backend=backend)
                 profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
                 if profiles:
-                    return profiles
+                    yield profiles
             except DDGSException as exc:
                 logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)
                 if attempt + 1 < len(self.engines) and self._wait(min(10 * 2**attempt, 30), stop_check):
-                    return []
-        return []
+                    return
