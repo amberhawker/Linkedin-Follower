@@ -270,17 +270,22 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     async def export(request: Request, run_id: str):
         current = manager(request)
         run = run_for(current, run_id)
+        company_search = run["options"].get("company_search")
         results = {}
         for event in current.store.events(run_id):
-            if event["type"] == "status":
+            if company_search and event["type"] == "discovered":
+                profile = event["profile"]
+                identity = (profile["name"], profile["organization"], LINKEDIN.key)
+                results[(identity, profile["url"])] = ("matched", profile["url"])
+            elif event["type"] == "status":
                 person = event["person"]
                 identity = (person["name"], person["organization"], event["platform"])
-                results[(identity, event["url"] if run["options"].get("company_search") else None)] = event
+                results[(identity, event["url"] if company_search else None)] = (event["status"], event["url"])
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for (person, _), event in results.items():
-            writer.writerow(csv_cell(value) for value in (*person, event["status"], event["url"]))
+        for (person, _), (status, url) in results.items():
+            writer.writerow(csv_cell(value) for value in (*person, status, url))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})
 

@@ -1,3 +1,4 @@
+import csv
 import io
 import sqlite3
 from pathlib import Path
@@ -208,3 +209,32 @@ class TestWeb(TestCase):
         runner.assert_awaited_once()
         self.assertEqual(runner.call_args.kwargs["discovered"], matches)
         discover.assert_awaited_once()
+
+    def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
+        todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+        amber = DiscoveredProfile("Amber", "Acme", "Recruiter", "https://www.linkedin.com/in/amber/")
+
+        async def execute(path, options, stop, on_status, live, *, discovered):
+            profile = discovered[0]
+            on_status(ProfileStatus(Person(profile.name, profile.organization), "sent_request",
+                                    profile.url, "linkedin"))
+            await stop.wait()
+            return RunResult((profile.url,), "cancelled")
+
+        discover = AsyncMock(return_value=[todd, amber])
+        with TestClient(create_app(self.directory, password="test-only", execute=execute, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            run_id = client.post("/api/discover", json={"company": "Acme", "roles": ["recruiter"]}).json()["id"]
+            with client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+                self.assertEqual(client.post(f"/api/runs/{run_id}/start").status_code, 202)
+                while (event := socket.receive_json())["type"] != "status":
+                    pass
+                self.assertEqual(client.post(f"/api/runs/{run_id}/stop").status_code, 202)
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
+                    pass
+            response = client.get(f"/api/runs/{run_id}/results.csv")
+            self.assertEqual(response.status_code, 200)
+            rows = list(csv.DictReader(io.StringIO(response.text)))
+            self.assertEqual([(row["name"], row["status"], row["url"]) for row in rows], [
+                ("Todd", "sent_request", todd.url), ("Amber", "matched", amber.url),
+            ])
