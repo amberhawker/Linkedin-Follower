@@ -3,13 +3,14 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pandas as pd
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
+from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
 from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
@@ -157,3 +158,44 @@ class TestWeb(TestCase):
                 serve(["--host", "0.0.0.0"])
             self.assertEqual(serve(["--host", "127.0.0.1"]), 0)
             self.assertEqual(launch.call_args.kwargs["host"], "127.0.0.1")
+
+    def test_company_discovery_previews_and_starts_saved_matches(self):
+        matches = [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/"),
+            DiscoveredProfile("Amber", "Acme", "Talent Partner", "https://www.linkedin.com/in/amber/"),
+        ]
+        discover = AsyncMock(return_value=matches)
+
+        async def execute(path, options, stop, on_status, live, *, discovered):
+            self.assertFalse(path.exists())
+            self.assertEqual(options.platform, "linkedin")
+            for profile in discovered:
+                on_status(ProfileStatus(Person(profile.name, profile.organization), "sent_request",
+                                        profile.url, "linkedin"))
+            return RunResult(tuple(profile.url for profile in discovered))
+
+        runner = AsyncMock(side_effect=execute)
+        fields = {"company": "Acme", "roles": ["recruiter", "talent partner"], "location": "Toronto", "limit": 2}
+        with TestClient(create_app(self.directory, password="test-only", execute=runner, discover=discover)) as client:
+            self.assertEqual(client.post("/api/discover", json=fields).status_code, 401)
+            client.post("/login", data={"password": "test-only"})
+            self.assertEqual(client.post("/api/discover", json={**fields, "roles": []}).status_code, 422)
+            response = client.post("/api/discover", json=fields)
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["people"], 2)
+            run_id = response.json()["id"]
+            discover.assert_awaited_once_with(CompanySearch("Acme", ("recruiter", "talent partner"), "Toronto", 2))
+            runner.assert_not_awaited()
+        with TestClient(create_app(self.directory, password="test-only", execute=runner, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            with client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+                self.assertEqual([socket.receive_json()["profile"]["name"] for _ in matches], ["Todd", "Amber"])
+                self.assertEqual(socket.receive_json()["run"]["state"], "ready")
+                self.assertEqual(client.post(f"/api/runs/{run_id}/start").status_code, 202)
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "finished":
+                    pass
+                self.assertEqual(event["run"]["completed"], 2)
+            self.assertIn(matches[1].url, client.get(f"/api/runs/{run_id}/results.csv").text)
+        runner.assert_awaited_once()
+        self.assertEqual(runner.call_args.kwargs["discovered"], matches)
+        discover.assert_awaited_once()

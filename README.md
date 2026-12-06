@@ -60,6 +60,8 @@ python run.py --platform linkedin --company "Acme" --role recruiter --role "tale
 
 Location is optional. Hatz checks the public search snippets for evidence of a current role; those snippets can be out of date. I get a list and a `company-search.csv` in my state directory (`data/` by default). I leave off `--dry-run` when I want to process the matches instead of using a workbook.
 
+In the dashboard I switch **Input** to **Company search · LinkedIn**, enter comma-separated roles, and hit **Discover**. I check the receipt before I hit **Start**.
+
 ## Run it from another computer
 
 I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.

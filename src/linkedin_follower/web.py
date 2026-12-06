@@ -8,6 +8,7 @@ import math
 import os
 import secrets
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -15,14 +16,25 @@ import uvicorn
 from anyio import CancelScope
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field
 from websockets.exceptions import ConnectionClosed
 
+from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS
-from linkedin_follower.web_runs import MAX_UPLOAD, RunManager, RunOptions, real_runner, upload_id, validate_workbook
+from linkedin_follower.web_runs import (
+    MAX_UPLOAD, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
+)
 
 COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+class DiscoveryRequest(BaseModel):
+    company: str = Field(max_length=150)
+    roles: list[str] = Field(max_length=10)
+    location: str = Field(default="", max_length=150)
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
 
 
 def same_origin(connection):
@@ -56,13 +68,24 @@ def dashboard(default_platform):
         <h1>Follower</h1><div class="readout" role="status"><span id="run-code">Run —</span>
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
         <div class="layout"><section><h2>Setup</h2>
+        <label for="source">Input</label><select id="source">
+        <option value="workbook">Workbook</option><option value="company">Company search · LinkedIn</option></select>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Organization column <input name="organization_column" value="Organization" required></label>
         <label>Skip columns (comma-separated) <input name="skip_columns" value="Phone"></label>
         <label>Stop at column <input name="stop_column" value="Data Confidence"></label>
-        <div class="actions register-keys"><button id="validate">Validate</button><button type="button" id="start" disabled>Start</button>
-        <button type="button" id="stop" disabled>Stop</button></div></form>
+        </form>
+        <form id="company-search" hidden>
+        <label>Company <input name="company" maxlength="150" required></label>
+        <label>Roles (comma-separated) <input name="roles" maxlength="1500" required></label>
+        <label>Location (optional) <input name="location" maxlength="150"></label>
+        <label>Limit <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
+        </form>
+        <div class="actions register-keys"><button id="validate" form="setup">Validate</button>
+        <button id="discover" form="company-search" hidden>Discover</button>
+        <button type="button" id="start" disabled>Start</button>
+        <button type="button" id="stop" disabled>Stop</button></div>
         <p id="notice" role="status"></p>
         <label>Run history <select id="history"><option value="">No run</option></select></label>
         <a id="export" hidden>Export CSV</a></section>
@@ -79,12 +102,13 @@ def dashboard(default_platform):
         <script src="/dashboard.js" defer></script>""")
 
 
-def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key):
+def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, discover=real_discovery):
     token = secrets.token_urlsafe(32)
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.manager = RunManager(state_dir, execute)
+        app.state.discovery_lock = asyncio.Lock()
         try:
             yield
         finally:
@@ -197,12 +221,29 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key):
             if not saved:
                 path.unlink(missing_ok=True)
 
+    @app.post("/api/discover", status_code=201)
+    async def discover_company(request: Request, fields: DiscoveryRequest):
+        current = manager(request)
+        try:
+            query = CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        lock = app.state.discovery_lock
+        if lock.locked():
+            raise HTTPException(409, "A company search is already running.")
+        async with lock:
+            matches = await discover(query)
+        if not matches:
+            raise HTTPException(404, "No matching LinkedIn profiles found.")
+        options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        return current.store.new(upload_id(), options, len(matches), discovered=matches)
+
     @app.post("/api/runs/{run_id}/start", status_code=202)
     async def start(request: Request, run_id: str):
         current = manager(request)
         run = run_for(current, run_id)
         if current.run_id or run["state"] != "ready":
-            raise HTTPException(409, "Only one run may be active, and a workbook can only run once.")
+            raise HTTPException(409, "Only one run may be active, and a saved run can only start once.")
         current.start(run)
         return current.store.get(run_id)
 
@@ -218,16 +259,17 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key):
     @app.get("/api/runs/{run_id}/results.csv")
     async def export(request: Request, run_id: str):
         current = manager(request)
-        run_for(current, run_id)
+        run = run_for(current, run_id)
         results = {}
         for event in current.store.events(run_id):
             if event["type"] == "status":
                 person = event["person"]
-                results[person["name"], person["organization"], event["platform"]] = event
+                identity = (person["name"], person["organization"], event["platform"])
+                results[(identity, event["url"] if run["options"].get("company_search") else None)] = event
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for person, event in results.items():
+        for (person, _), event in results.items():
             writer.writerow(csv_cell(value) for value in (*person, event["status"], event["url"]))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})

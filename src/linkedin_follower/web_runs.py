@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 from linkedin_follower.Enrich import Enrichinator, read_people
 from linkedin_follower.browser_driver import BrowserDriver
+from linkedin_follower.discovery import DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.platforms import PLATFORMS
@@ -26,6 +27,7 @@ class RunOptions:
     organization_column: str
     skip_columns: list[str]
     stop_column: str
+    company_search: dict | None = None
 
 
 def validate_workbook(path, options):
@@ -61,10 +63,14 @@ class RunStore:
             UPDATE runs SET state = 'interrupted' WHERE state IN ('running', 'stopping');
         """)
 
-    def new(self, run_id, options, people):
+    def new(self, run_id, options, people, *, discovered=()):
         with self.db:
             self.db.execute("INSERT INTO runs (id, options, people) VALUES (?, ?, ?)",
                             (run_id, json.dumps(asdict(options)), people))
+            self.db.executemany("INSERT INTO events (run_id, data) VALUES (?, ?)", (
+                (run_id, json.dumps({"type": "discovered", "profile": asdict(profile)}))
+                for profile in discovered
+            ))
         return self.get(run_id)
 
     def get(self, run_id):
@@ -151,7 +157,14 @@ class RunManager:
 
         self.live = LiveChrome(publish, set_frame)
         try:
-            result = await self.execute(self.store.upload_path(run_id), options, self.stop_event, on_status, self.live)
+            kwargs = {}
+            if options.company_search is not None:
+                kwargs["discovered"] = [
+                    DiscoveredProfile(**event["profile"]) for event in self.store.events(run_id)
+                    if event["type"] == "discovered"
+                ]
+            result = await self.execute(self.store.upload_path(run_id), options, self.stop_event, on_status,
+                                        self.live, **kwargs)
             completed = len(result.completed_urls)
             stopped_platforms = result.stopped_platforms
             state = {"cancelled": "cancelled", "platform_block": "platform_stopped", None: "finished"}[result.stop_reason]
@@ -188,12 +201,24 @@ class RunManager:
         self.store.db.close()
 
 
+def hatz_adapter():
+    return HatzAdapter(
+        "https://ai.hatz.ai/v1/chat/completions",
+        os.environ["HATZ_API_KEY"].strip(), "anthropic.claude-haiku-4-5",
+    )
+
+
+async def real_discovery(options):
+    adapter = hatz_adapter()
+    try:
+        return await asyncio.to_thread(discover_profiles, SearchScraper(), adapter, options)
+    finally:
+        await adapter.aclose()
+
+
 def real_runner(state_dir, chrome_path, profile_dir):
-    async def execute(path, options, stop_event, on_status, live):
-        adapter = HatzAdapter(
-            "https://ai.hatz.ai/v1/chat/completions",
-            os.environ["HATZ_API_KEY"].strip(), "anthropic.claude-haiku-4-5",
-        )
+    async def execute(path, options, stop_event, on_status, live, *, discovered=None):
+        adapter = hatz_adapter()
         try:
             state = RunState(state_dir, PLATFORMS[options.platform], profile_dir=profile_dir)
             runner = Enrichinator(
@@ -201,7 +226,7 @@ def real_runner(state_dir, chrome_path, profile_dir):
                 state, input_path=path, org_name=options.organization_column, skip_cols=options.skip_columns,
                 break_name=options.stop_column,
             )
-            return await runner.run_parallel(stop_event=stop_event, on_status=on_status)
+            return await runner.run_parallel(stop_event=stop_event, on_status=on_status, discovered=discovered)
         finally:
             await adapter.aclose()
     return execute

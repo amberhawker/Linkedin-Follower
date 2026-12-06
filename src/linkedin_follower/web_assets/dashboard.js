@@ -1,11 +1,13 @@
 const byId = id => document.getElementById(id);
 const setup = byId('setup');
+const companySearch = byId('company-search');
+const source = byId('source');
 const history = byId('history');
 const canvas = byId('chrome');
 const ctx = canvas.getContext('2d');
 const profiles = new Map();
 let run = null, active = null, socket = null, login = null, control = false;
-let frame = null, frameVersion = 0, dirty = false, pending = false;
+let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
 
 async function api(path, options) {
     const response = await fetch(path, options);
@@ -25,6 +27,10 @@ function pretty(value) {
 }
 
 function render() {
+    const isCompany = source.value === 'company';
+    setup.hidden = byId('validate').hidden = isCompany;
+    companySearch.hidden = byId('discover').hidden = !isCompany;
+    byId('validate').disabled = byId('discover').disabled = pending;
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
     byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
@@ -33,7 +39,8 @@ function render() {
         ? `Total · ${run.people} people · ${run.completed} done` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
         : 'Total · 0 people · 0 done';
-    byId('start').disabled = pending || dirty || active !== null || run?.state !== 'ready';
+    byId('start').disabled = pending || dirty || active !== null || run?.state !== 'ready' ||
+        (run.options.company_search && !previewReady);
     byId('stop').disabled = pending || active === null || run?.id !== active || run.state !== 'running';
     byId('export').hidden = !run || run.state === 'ready';
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
@@ -53,15 +60,24 @@ function appendLog(message) {
     if (byId('log').children.length > 100) byId('log').lastChild.remove();
 }
 
-function updateProfile(event) {
+function updateProfile(event, profile) {
     const { name, organization } = event.person;
     const label = pretty(event.status);
-    const key = JSON.stringify([name, organization, event.platform]);
+    const key = run.options.company_search ? event.url : JSON.stringify([name, organization, event.platform]);
     let row = profiles.get(key);
     if (!row) {
         row = byId('profiles').insertRow();
         for (const value of [name, organization, pretty(event.platform), label]) {
             row.insertCell().textContent = value;
+        }
+        if (profile) {
+            const link = document.createElement('a');
+            link.href = profile.url;
+            link.textContent = profile.name;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            row.cells[0].replaceChildren(link);
+            row.cells[1].append(` · ${profile.role}`);
         }
         profiles.set(key, row);
     }
@@ -109,6 +125,7 @@ function select(item) {
     if (socket) socket.close();
     socket = null;
     run = item;
+    previewReady = false;
     login = null;
     control = false;
     clearFrame();
@@ -131,8 +148,14 @@ function select(item) {
             }
             run = event.run;
             active = event.active;
+            previewReady = true;
             break;
         case 'status': updateProfile(event); break;
+        case 'discovered': {
+            const profile = event.profile;
+            updateProfile({person: profile, url: profile.url, platform: 'linkedin', status: 'matched'}, profile);
+            break;
+        }
         case 'log': appendLog(event.message); break;
         case 'frame': draw(event); return;
         case 'frame_clear': clearFrame(); break;
@@ -177,10 +200,13 @@ async function action(operation) {
     }
 }
 
-setup.addEventListener('input', () => {
+function inputChanged() {
     dirty = true;
     render();
-});
+}
+source.addEventListener('change', inputChanged);
+setup.addEventListener('input', inputChanged);
+companySearch.addEventListener('input', inputChanged);
 setup.addEventListener('submit', event => {
     event.preventDefault();
     action(async () => {
@@ -194,24 +220,56 @@ setup.addEventListener('submit', event => {
         byId('notice').textContent = 'Workbook ready.';
     });
 });
+companySearch.addEventListener('submit', event => {
+    event.preventDefault();
+    action(async () => {
+        const fields = new FormData(companySearch);
+        const options = {
+            company: fields.get('company'),
+            roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
+            location: fields.get('location'),
+            limit: Number(fields.get('limit')),
+        };
+        const ready = await api('/api/discover', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(options),
+        });
+        const item = await listRuns(ready.id);
+        source.value = 'company';
+        dirty = false;
+        select(item);
+        byId('notice').textContent = `${ready.people} match(es) ready.`;
+    });
+});
 byId('start').onclick = () => action(async () => {
-    run = await api(`/api/runs/${run.id}/start`, {method: 'POST'});
-    active = run.id;
+    const id = run.id;
+    const started = await api(`/api/runs/${id}/start`, {method: 'POST'});
+    if (run?.id === id && run.state === 'ready') {
+        run = started;
+        active = id;
+    }
 });
 byId('stop').onclick = () => action(async () => {
     run = await api(`/api/runs/${run.id}/stop`, {method: 'POST'});
 });
-history.onchange = () => action(async () => {
-    const item = await listRuns(history.value);
-    if (item && item.id !== run?.id) {
-        const {platform, organization_column, skip_columns, stop_column} = item.options;
+function restoreSettings(item) {
+    if (item) {
+        const {platform, organization_column, skip_columns, stop_column, company_search} = item.options;
         byId('workbook').value = '';
         setup.elements.platform.value = platform;
         setup.elements.organization_column.value = organization_column;
         setup.elements.skip_columns.value = skip_columns.join(', ');
         setup.elements.stop_column.value = stop_column;
+        source.value = company_search ? 'company' : 'workbook';
+        companySearch.elements.company.value = company_search?.company ?? '';
+        companySearch.elements.roles.value = company_search?.roles.join(', ') ?? '';
+        companySearch.elements.location.value = company_search?.location ?? '';
+        companySearch.elements.limit.value = company_search?.limit ?? companySearch.elements.limit.defaultValue;
         dirty = false;
     }
+}
+history.onchange = () => action(async () => {
+    const item = await listRuns(history.value);
+    if (item?.id !== run?.id) restoreSettings(item);
     select(item);
 });
 
@@ -260,4 +318,8 @@ canvas.addEventListener('paste', event => {
     send({type: 'text', text: event.clipboardData.getData('text/plain').slice(0, 1024)});
 });
 
-action(async () => select(await listRuns()));
+action(async () => {
+    const item = await listRuns();
+    restoreSettings(item);
+    select(item);
+});
