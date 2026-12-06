@@ -255,10 +255,12 @@ function restoreSettings(item) {
     if (item) {
         const {platform, organization_column, skip_columns, stop_column, company_search} = item.options;
         byId('workbook').value = '';
-        setup.elements.platform.value = platform;
-        setup.elements.organization_column.value = organization_column;
-        setup.elements.skip_columns.value = skip_columns.join(', ');
-        setup.elements.stop_column.value = stop_column;
+        if (!company_search) {
+            setup.elements.platform.value = platform;
+            setup.elements.organization_column.value = organization_column;
+            setup.elements.skip_columns.value = skip_columns.join(', ');
+            setup.elements.stop_column.value = stop_column;
+        }
         source.value = company_search ? 'company' : 'workbook';
         companySearch.elements.company.value = company_search?.company ?? '';
         companySearch.elements.roles.value = company_search?.roles.join(', ') ?? '';
