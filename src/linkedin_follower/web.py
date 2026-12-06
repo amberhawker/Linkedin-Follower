@@ -16,7 +16,7 @@ import uvicorn
 from anyio import CancelScope
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
@@ -28,6 +28,7 @@ from linkedin_follower.web_runs import (
 COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+MAX_DISCOVERY_BODY = 32 * 1024
 
 
 class DiscoveryRequest(BaseModel):
@@ -222,8 +223,17 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 path.unlink(missing_ok=True)
 
     @app.post("/api/discover", status_code=201)
-    async def discover_company(request: Request, fields: DiscoveryRequest):
+    async def discover_company(request: Request):
         current = manager(request)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_DISCOVERY_BODY:
+                raise HTTPException(413, "Company search requests must be 32 KB or smaller.")
+            data.extend(chunk)
+        try:
+            fields = DiscoveryRequest.model_validate_json(data)
+        except ValidationError as exc:
+            raise HTTPException(422, "Enter valid company search fields.") from exc
         try:
             query = CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
         except ValueError as exc:

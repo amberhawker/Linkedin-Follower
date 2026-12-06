@@ -159,6 +159,15 @@ class TestWeb(TestCase):
             self.assertEqual(serve(["--host", "127.0.0.1"]), 0)
             self.assertEqual(launch.call_args.kwargs["host"], "127.0.0.1")
 
+    def test_discovery_auth_precedes_json_parsing_and_limits_body(self):
+        headers = {"Content-Type": "application/json"}
+        self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 401)
+        self.sign_in()
+        self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 422)
+        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * (32 * 1024))
+        response = self.client.post("/api/discover", content=iter(chunks), headers=headers)
+        self.assertEqual(response.status_code, 413)
+
     def test_company_discovery_previews_and_starts_saved_matches(self):
         matches = [
             DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/"),
