@@ -57,6 +57,7 @@ function render() {
     byId('recheck').disabled = !login;
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
+    byId('placeholder').textContent = run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
 }
 
 function appendLog(message) {

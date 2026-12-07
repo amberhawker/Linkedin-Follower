@@ -3,10 +3,8 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from stagehand import Stagehand
-
 from linkedin_follower.platforms import LINKEDIN, Platform
-from linkedin_follower.setup import LoginRequiredError, ensure_login, initial_page, open_chrome
+from linkedin_follower.setup import LoginRequiredError, chrome_session, ensure_login, initial_page
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +22,9 @@ class BrowserDriver:
     @asynccontextmanager
     async def session(self, profile_dir: Path):
         logger.info("Opening Chrome.")
-        browser = await open_chrome(profile_dir, self.chrome_path, headless=self.headless)
-        try:
-            stagehand = await Stagehand.create(browser=browser, model=self.hatz.hatz_llm_generate)
-            try:
-                yield BrowserRuntime(browser, stagehand, self.login_timeout, self.live_view)
-            finally:
-                await stagehand.close()
-        finally:
-            await browser.close()
+        async with chrome_session(profile_dir, self.chrome_path, headless=self.headless,
+                                  model=self.hatz.hatz_llm_generate) as (browser, stagehand):
+            yield BrowserRuntime(browser, stagehand, self.login_timeout, self.live_view)
 
 
 class BrowserRuntime:

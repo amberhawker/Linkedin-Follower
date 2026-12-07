@@ -46,6 +46,7 @@ Profile matches go in `data/<platform>/urlcache.json`. Completion history goes i
 | `--profile-dir` / `CHROME_PROFILE_DIR` | Use a specific Chrome profile for both platforms in this run. |
 | `--state-dir` | Change the `data` root. |
 | `--chrome-path` / `CHROME_PATH` | Set a custom Chrome executable. |
+| `CHROME_START_TIMEOUT` | Seconds allowed per Chrome startup attempt (default: 180). A timeout retries once. |
 | `--headless` / `CHROME_HEADLESS=1` | Run without a window; sign in first. Headed Chrome on Linux needs a graphical session. |
 | `--no-login-wait` | Skip sign-in waits, even on the selected platform. |
 | `--engines brave duckduckgo` | Choose which search engines to try. |
