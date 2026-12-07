@@ -1,7 +1,7 @@
 import csv
 from dataclasses import dataclass
 
-from linkedin_follower.hatz import HatzTransientProfileMatchError
+from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError
 from linkedin_follower.platforms import LINKEDIN
 from linkedin_follower.run_debug import debug, progress_log
 
@@ -86,6 +86,8 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 progress(searched, list(matches.values()), rejected)
             if len(matches) == options.limit:
                 return list(matches.values())
+    if skips and not matches and not stopped():
+        raise HatzProfileMatchError("People search incomplete: Hatz could not verify some candidates. Try again.")
     return list(matches.values())
 
 

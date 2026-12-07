@@ -287,6 +287,21 @@ class TestDiscovery(TestCase):
             self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
             browser.assert_not_called()
 
+    def test_dry_run_keeps_previous_csv_when_a_timeout_leaves_no_verified_matches(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch.object(
+            SearchScraper, "iter_profile_batches", return_value=[[{"href": TODD}, {"href": AMBER}]]
+        ), patch("linkedin_follower.hatz.rq.post") as post:
+            rejected = Mock()
+            rejected.json.return_value = {"choices": [{"message": {"content": "null"}}]}
+            post.side_effect = [rejected, ReadTimeout()]
+            path = Path(directory) / "company-search.csv"
+            path.write_text("previous results\n", encoding="utf-8")
+            with self.assertLogs("linkedin_follower.cli", "ERROR") as logs:
+                code = main(["--company", "Acme", "--role", "recruiter", "--state-dir", directory, "--dry-run"])
+
+            self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
+            self.assertIn("People search incomplete: Hatz", logs.output[0])
+
     def test_rejects_workbook_input_and_instagram(self):
         for extra in (["--input", "data.xlsx"], ["--platform", "instagram"]):
             with self.subTest(extra=extra), self.assertRaises(SystemExit):

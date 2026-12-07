@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 import uvicorn
 from fastapi.testclient import TestClient
-from requests import HTTPError
+from requests import HTTPError, ReadTimeout
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
@@ -425,6 +425,24 @@ class TestWeb(TestCase):
 
         self.assertEqual(response.status_code, 502)
         self.assertIn("Hatz", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
+
+    def test_transient_hatz_outage_is_an_error_in_both_discovery_endpoints(self):
+        self.sign_in()
+        fields = {"company": "Acme", "roles": ["recruiter"]}
+        with patch.dict("os.environ", {"HATZ_API_KEY": "test"}), patch(
+            "linkedin_follower.web_runs.SearchScraper.iter_profile_batches",
+            return_value=[[{"href": "https://www.linkedin.com/in/todd/"}]],
+        ), patch("linkedin_follower.hatz.rq.post", side_effect=ReadTimeout()):
+            response = self.client.post("/api/discover", json=fields)
+            self.assertEqual(response.status_code, 502)
+            self.assertIn("People search incomplete: Hatz", response.json()["detail"])
+            response = self.client.post("/api/discovery-jobs", json=fields)
+            self.assertEqual(response.status_code, 202)
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            job = self.wait_for_discovery(self.client, route, lambda job: job["state"] != "searching")
+            self.assertEqual(job["state"], "failed")
+            self.assertEqual(job["error"], "People search incomplete: Hatz could not verify some candidates. Try again.")
         self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
 
     def test_people_search_job_streams_progress_then_cancels_without_creating_a_run(self):
