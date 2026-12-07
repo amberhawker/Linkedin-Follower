@@ -46,26 +46,29 @@ class DiscoveredProfile:
 
 
 def find_person_profile(search, hatz, platform, name, organization, stopped):
-    candidates = search.search_profile(platform.search_query(name, organization), stopped, platform=platform)
-    if stopped() or not candidates:
-        return None
-    started = monotonic()
-    try:
-        chosen = hatz.chud_ai(candidates, name, organization, platform=platform)
-    except HatzTransientProfileMatchError as exc:
-        debug("Hatz · skipped %s (%s) · %s", name, organization, exc)
-        return None
-    if stopped():
-        return None
-    urls = dict.fromkeys(platform.profile_url(candidate.get("href") or "") for candidate in candidates)
-    url = platform.profile_url(chosen) if chosen else None
-    if url not in urls:
-        url = None
-    for rejected in urls:
-        if rejected and rejected != url:
-            debug("Hatz · rejected %s · %s · %s", name, rejected, "not selected" if url else "no verified match")
-    debug("Hatz · %s · %s · %.2fs", name, url or "no verified match", monotonic() - started)
-    return url
+    query = platform.search_query(name, organization)
+    for candidates in search.iter_profile_batches(query, stopped, platform=platform):
+        if stopped():
+            break
+        started = monotonic()
+        try:
+            chosen = hatz.chud_ai(candidates, name, organization, platform=platform)
+        except HatzTransientProfileMatchError as exc:
+            debug("Hatz · skipped %s (%s) · %s", name, organization, exc)
+            continue
+        if stopped():
+            break
+        urls = dict.fromkeys(platform.profile_url(candidate.get("href") or "") for candidate in candidates)
+        url = platform.profile_url(chosen) if chosen else None
+        if url not in urls:
+            url = None
+        for rejected in urls:
+            if rejected and rejected != url:
+                debug("Hatz · rejected %s · %s · %s", name, rejected, "not selected" if url else "no verified match")
+        debug("Hatz · %s · %s · %.2fs", name, url or "no verified match", monotonic() - started)
+        if url:
+            return url
+    return None
 
 
 def company_candidates(search, options, role, stopped, stop_check):
@@ -90,17 +93,19 @@ def company_candidates(search, options, role, stopped, stop_check):
 
 def cross_platform_match(search, verify, platform, seed, role, stopped):
     query = platform.search_query(seed.name, seed.organization)
-    for candidate in search.search_profile(query, stopped, platform=platform):
-        if stopped():
-            break
-        url = platform.profile_url(candidate.get("href") or "")
-        if not url:
-            continue
-        match = verify(platform, candidate, role, url)
-        if match and not stopped():
-            name, title = match
-            if (name.casefold(), title.casefold()) == (seed.name.casefold(), seed.role.casefold()):
-                return DiscoveredProfile(name, seed.organization, title, url, platform.key)
+    for batch in search.iter_profile_batches(query, stopped, platform=platform):
+        progress_log("Hatz · checking up to %d candidate%s", len(batch), "" if len(batch) == 1 else "s")
+        for candidate in batch:
+            if stopped():
+                return None
+            url = platform.profile_url(candidate.get("href") or "")
+            if not url:
+                continue
+            match = verify(platform, candidate, role, url)
+            if match and not stopped():
+                name, title = match
+                if (name.casefold(), title.casefold()) == (seed.name.casefold(), seed.role.casefold()):
+                    return DiscoveredProfile(name, seed.organization, title, url, platform.key)
     return None
 
 
