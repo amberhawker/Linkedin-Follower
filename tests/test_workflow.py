@@ -236,6 +236,21 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner.engine.search_profile.assert_called_once()
             process.assert_not_awaited()
 
+    async def test_discovery_name_change_preserves_legacy_completion_for_the_same_url(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            matches = [DiscoveredProfile("Todd Amber", "Data Ops", "Recruiter", TODD)]
+
+            for _ in range(2):
+                statuses = []
+                await runner.run_parallel(discovered=matches, on_status=statuses.append)
+                self.assertEqual([event.status for event in statuses], ["already_completed"])
+            self.assertEqual(runner.state.lookup("Todd Amber", "Data Ops"), TODD)
+            process.assert_not_awaited()
+
     async def test_legacy_completion_does_not_transfer_to_a_different_url(self):
         with TemporaryDirectory() as directory:
             process = AsyncMock(return_value="sent_request")

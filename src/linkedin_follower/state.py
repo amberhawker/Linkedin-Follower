@@ -107,14 +107,14 @@ class RunState:
 
     def remember(self, url: str, name: str, organization: str) -> None:
         record = self.cache.get(url)
-        if record is not None and record["name"] == name and "organization" not in record:
+        if record is not None and "organization" not in record:
             account = self
             if not self.is_default_profile:
                 account = RunState(self.root, self.platform)
                 account.load()
             if url in account._legacy_completed:
                 try:
-                    account.mark_completed(url, name)
+                    account.mark_completed(url, record["name"])
                 except OSError:
                     logger.warning("Could not migrate legacy completion; leaving its cache entry unchanged.")
                     return
