@@ -39,13 +39,19 @@ function hasOwnActiveRun() {
 function render() {
     const isCompany = source.value === 'company';
     const finding = discovery?.state === 'searching';
+    byId('profiles-empty').hidden = profiles.size > 0;
+    byId('log-empty').hidden = byId('log').childElementCount > 0;
+    byId('profiles-empty').textContent = finding ? 'Searching for matching profiles…' :
+        run ? 'No profile updates for this run yet.' : 'Validate a workbook or find people to see profiles here.';
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
     byId('validate').disabled = pending;
     byId('discover').disabled = pending || hasOwnActiveRun();
     byId('discover').textContent = finding ? 'Searching…' : 'Find people';
+    byId('discover').setAttribute('aria-busy', String(finding));
     byId('cancel-search').hidden = !finding;
     byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
+    byId('cancel-search').textContent = discovery?.cancelling ? 'Cancelling…' : 'Cancel search';
     source.disabled = history.disabled = finding;
     for (const input of Object.values(companySearch.elements)) {
         if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
@@ -67,6 +73,7 @@ function render() {
         byId('run-count').textContent = count;
         byId('summary').textContent = `Total · ${count}`;
     }
+    byId('run-state').dataset.state = discovery && isCompany ? discovery.state : (run?.state ?? 'idle');
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
@@ -84,7 +91,7 @@ function render() {
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
     byId('placeholder').textContent = finding ? 'Chrome opens after Start' :
-        run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
+        run?.state === 'failed' ? 'Run failed. See Event log.' : 'Chrome opens when you start a run';
     byId('verbose').disabled = !run || run.owned === false;
     byId('verbose').setAttribute('aria-pressed', String(verboseRuns.has(run?.id)));
 }

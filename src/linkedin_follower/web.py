@@ -75,10 +75,10 @@ def page(title, content):
 def login_page(failed=False):
     warning = '<p role="alert">Wrong password.</p>' if failed else ""
     response = page("Sign in", f"""<main class="login">
-        <header class="lcd"><h1>Follower</h1><span>Locked</span></header>{warning}
+        <header class="app-header"><h1>Follower</h1><span class="muted">Sign in</span></header>{warning}
         <form method="post" action="/login"><label>Password
         <input name="password" type="password" autocomplete="current-password" required autofocus></label>
-        <button>Sign in</button></form></main>""")
+        <button class="primary">Sign in</button></form></main>""")
     response.status_code = 401 if failed else 200
     return response
 
@@ -86,45 +86,54 @@ def login_page(failed=False):
 def dashboard(default_platform):
     platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
                         f'{platform.name}</option>' for key, platform in PLATFORMS.items())
-    return page("Dashboard", f"""<main><header class="lcd">
-        <h1>Follower</h1><div class="readout" role="status"><span id="run-code">Run —</span>
+    return page("Dashboard", f"""<main><header class="app-header">
+        <h1><span class="brand-mark" aria-hidden="true">f</span>Follower</h1>
+        <div class="readout" role="status"><span id="run-code">Run —</span>
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
-        <div class="layout"><section><h2>Setup</h2>
-        <label for="source">Input</label><select id="source">
+        <div class="layout"><section class="setup-panel" aria-labelledby="setup-heading">
+        <h2 id="setup-heading">New run</h2>
+        <label class="source-field" for="source">Input<select id="source">
         <option value="workbook">Workbook</option><option value="company">People search · LinkedIn</option></select>
+        </label>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
+        <details><summary>Workbook columns</summary><div class="column-fields">
         <label>Organization column <input name="organization_column" value="Organization" required></label>
         <label>Skip columns (comma-separated) <input name="skip_columns" value="Phone"></label>
         <label>Stop at column <input name="stop_column" value="Data Confidence"></label>
+        </div></details>
         </form>
         <form id="company-search" hidden>
         <label>Company <input name="company" maxlength="150" required></label>
         <label>Roles (comma-separated) <input name="roles" maxlength="1500" required></label>
         <label>Location (optional) <input name="location" maxlength="150"></label>
-        <label>Limit <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
+        <label>Maximum people <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
         </form>
-        <div class="actions register-keys"><button id="validate" form="setup">Validate</button>
-        <button id="discover" form="company-search" hidden>Find people</button>
+        <div class="actions prepare-actions"><button class="primary" id="validate" form="setup">Validate workbook</button>
+        <button class="primary" id="discover" form="company-search" hidden>Find people</button>
         <button id="cancel-search" type="button" hidden>Cancel search</button>
-        <button type="button" id="start" disabled>Start</button>
+        </div><p id="notice" role="status"></p>
+        <div class="run-controls"><p class="hint">Review profiles below before starting.</p>
+        <div class="actions run-actions"><button class="primary" type="button" id="start" disabled>Start run</button>
         <button type="button" id="stop" disabled>Stop</button></div>
-        <p id="notice" role="status"></p>
+        </div><div class="history-field">
         <label>Run history <select id="history"><option value="">No run</option></select></label>
-        <a id="export" hidden>Export CSV</a></section>
-        <section class="display"><div class="heading"><h2>Live Chrome</h2><span id="mode">View only</span></div>
+        <a id="export" hidden>Export CSV</a></div></section>
+        <section class="display" aria-labelledby="chrome-heading"><div class="heading"><h2 id="chrome-heading">Live Chrome</h2><span id="mode">View only</span></div>
         <div id="screen"><canvas id="chrome" tabindex="0" hidden aria-label="Live Chrome view"></canvas>
         <textarea id="clip" aria-hidden="true" tabindex="-1"></textarea>
-        <p id="placeholder">Waiting for Chrome</p></div>
+        <p id="placeholder">Chrome opens when you start a run</p></div>
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
         <button id="recheck" disabled>Recheck login</button></div></section>
-        <section class="wide receipt"><h2>Profile receipt</h2>
+        <section class="wide" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading">Profiles</h2><span class="hint">Review your matches</span></div>
         <div class="table"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
-        <tbody id="profiles"></tbody></table></div><footer id="summary">Total · 0 people · 0 done</footer></section>
-        <section class="wide"><div class="heading"><h2>Event log</h2>
+        <tbody id="profiles"></tbody></table></div>
+        <p class="empty-state" id="profiles-empty">Validate a workbook or find people to see profiles here.</p>
+        <footer id="summary">Total · 0 people · 0 done</footer></section>
+        <section class="wide" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading">Event log</h2>
         <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
-        <ol id="log"></ol></section></div></main>
+        <p class="empty-state" id="log-empty">Run activity will appear here.</p><ol id="log"></ol></section></div></main>
         <script src="/dashboard.js" defer></script>""")
 
 
