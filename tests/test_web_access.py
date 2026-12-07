@@ -256,6 +256,31 @@ class TestWebAccess(TestCase):
         cli.load()
         self.assertEqual(cli.lookup("Todd", "New CLI Org"), URL)
 
+    def test_external_default_profile_symlink_keeps_login_and_completion_after_restart(self):
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit), TemporaryDirectory() as directory:
+                root = Path(directory) / "data"
+                root.mkdir()
+                external = root.parent / "profile"
+                external.mkdir()
+                (external / "Preferences").write_text("original profile", encoding="utf-8")
+                alias = root / "chrome_profile"
+                alias.symlink_to("../profile", target_is_directory=True)
+                profile_setting = alias if explicit else None
+                legacy = RunState(root, profile_dir=profile_setting)
+                legacy.mark_completed(URL, "Todd")
+
+                for first_admin in (TODD, AMBER):
+                    users = UserStorage(root, profile_setting)
+                    self.assertEqual(users.migrate(first_admin), TODD)
+                    todd_state, todd_profile = users.paths(TODD)
+                    todd = RunState(todd_state, profile_dir=todd_profile)
+                    todd.load()
+                    self.assertEqual(todd.completed, {URL})
+                    self.assertEqual((todd.profile_dir / "Preferences").read_text(encoding="utf-8"), "original profile")
+                    amber_state, amber_profile = users.paths(AMBER)
+                    self.assertFalse(RunState(amber_state, profile_dir=amber_profile).profile_dir.exists())
+
     def test_real_runner_selects_each_owners_profile_and_completion_state(self):
         users = UserStorage(self.directory, None)
         execute = real_runner(self.directory, None, None, users=users)

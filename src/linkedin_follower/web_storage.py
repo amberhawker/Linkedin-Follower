@@ -54,16 +54,35 @@ class UserStorage:
         if complete.exists():
             return owner
         state, profile = self.paths(owner)
+        old_accounts = [RunState(self.state_dir, platform, profile_dir=self.profile_dir)
+                        for platform in PLATFORMS.values()]
+        external_links = {}
+        for platform in PLATFORMS.values():
+            default_profile = RunState(self.state_dir, platform).profile_dir
+            if default_profile.is_symlink() and not (target := default_profile.resolve()).is_relative_to(self.state_dir):
+                external_links[default_profile] = target
 
         for name in ("urlcache.json", "succeedlist.csv", "suceedlist.csv", "chrome_profile", *PLATFORMS):
-            move_legacy(self.state_dir / name, state / name)
+            source = self.state_dir / name
+            if source not in external_links or external_links[source] != self.profile_dir:
+                move_legacy(source, state / name)
+        for link, target in external_links.items():
+            migrated = state / link.relative_to(self.state_dir)
+            if target == self.profile_dir:
+                if migrated.is_symlink():
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(target, target_is_directory=True)
+                    migrated.unlink()
+            elif migrated.is_symlink() and migrated.resolve() != target:
+                pending_link = migrated.with_name(f".{migrated.name}.migration")
+                pending_link.symlink_to(target, target_is_directory=True)
+                pending_link.replace(migrated)
         if self.profile_dir is not None and self.profile_dir.is_dir():
             for entry in self.profile_dir.iterdir():
                 if entry.name != ".follower-users":
                     move_legacy(entry, profile / entry.name)
-        for platform in PLATFORMS.values():
-            old_account = RunState(self.state_dir, platform, profile_dir=self.profile_dir)
-            account = RunState(state, platform, profile_dir=profile)
+        for old_account in old_accounts:
+            account = RunState(state, old_account.platform, profile_dir=profile)
             old_path = state / old_account.csv_path.relative_to(self.state_dir)
             if old_path != account.csv_path:
                 move_legacy(old_path, account.csv_path)
