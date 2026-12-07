@@ -1,2 +1,12 @@
 #!/bin/sh
+profile=${CHROME_PROFILE_DIR:-}
+for arg in "$@"; do
+    case $arg in --user-data-dir=*) profile=${arg#*=} ;; esac
+done
+if [ -n "$profile" ]; then
+    lock=$(readlink "$profile/SingletonLock" 2>/dev/null || true)
+    if [ -n "$lock" ] && [ "${lock%-*}" != "$(cat /proc/sys/kernel/hostname)" ]; then
+        rm -f "$profile/SingletonLock" "$profile/SingletonSocket" "$profile/SingletonCookie"
+    fi
+fi
 exec /usr/bin/chromium --no-sandbox "$@"

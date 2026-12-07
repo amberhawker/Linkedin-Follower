@@ -1,8 +1,11 @@
+import asyncio
 import csv
 import io
+import json
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
+from linkedin_follower.live_chrome import LiveChrome, Screencast
 from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
@@ -31,6 +35,123 @@ class TestChromeInput(TestCase):
             "Input.dispatchMouseEvent",
             {"type": "mouseMoved", "x": 35, "y": 40, "button": "none", "buttons": 0},
         ))
+
+    def test_ctrl_editing_keys_carry_cdp_commands_on_keydown_only(self):
+        def event(key, modifiers, kind="keyDown"):
+            letter = key.upper()
+            return {"type": "key", "kind": kind, "key": key, "code": f"Key{letter}",
+                    "keyCode": ord(letter), "modifiers": modifiers}
+
+        method, params = input_command(event("a", 2))
+        self.assertEqual(method, "Input.dispatchKeyEvent")
+        self.assertEqual(params["commands"], ["selectAll"])
+        self.assertEqual(params["modifiers"], 2)
+        self.assertEqual(input_command(event("z", 2))[1]["commands"], ["undo"])
+        self.assertEqual(input_command(event("z", 10))[1]["commands"], ["redo"])
+        self.assertEqual(input_command(event("y", 2))[1]["commands"], ["redo"])
+        self.assertNotIn("commands", input_command(event("a", 0))[1])
+        self.assertNotIn("commands", input_command(event("a", 2, "keyUp"))[1])
+
+
+class FakeCDPSocket:
+    def __init__(self):
+        self.incoming = asyncio.Queue()
+        self.sent = []
+        self.closed = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.incoming.get()
+
+    async def send(self, data):
+        self.sent.append(json.loads(data))
+
+    async def close(self):
+        self.closed = True
+
+
+class TestLiveChrome(IsolatedAsyncioTestCase):
+    async def test_screencast_call_resolves_only_the_matching_response_id(self):
+        socket = FakeCDPSocket()
+        screen = Screencast(socket, lambda frame: None)
+        socket.incoming.put_nowait(json.dumps({"id": 99, "result": {"ignored": True}}))
+        request = asyncio.create_task(screen.call("Runtime.evaluate", {"expression": "1"}))
+        while not socket.sent:
+            await asyncio.sleep(0)
+        request_id = socket.sent[0]["id"]
+        socket.incoming.put_nowait(json.dumps({"id": request_id + 1, "result": {"wrong": True}}))
+        socket.incoming.put_nowait(json.dumps({"id": request_id, "result": {"result": {"value": "copied"}}}))
+
+        self.assertEqual(await asyncio.wait_for(request, 1), {"result": {"value": "copied"}})
+        await screen.close()
+        self.assertTrue(socket.closed)
+
+    def controlled(self, text):
+        client = object()
+        live = LiveChrome(lambda event: None, lambda event: None)
+        screen = SimpleNamespace(
+            call=AsyncMock(return_value={"result": {"value": text}}),
+            send=AsyncMock(),
+        )
+        live.login = "linkedin"
+        live.controller = client
+        live.screen = screen
+        return live, client, screen
+
+    async def test_copy_evaluates_the_remote_selection_for_the_controller(self):
+        live, client, screen = self.controlled("copied text")
+
+        self.assertEqual(await live.copy(client, False), "copied text")
+        method, params = screen.call.await_args.args
+        self.assertEqual(method, "Runtime.evaluate")
+        self.assertTrue(params["returnByValue"])
+        self.assertIn("getSelection()", params["expression"])
+        screen.send.assert_not_awaited()
+
+    async def test_copy_requires_login_and_control(self):
+        client = object()
+        live = LiveChrome(lambda event: None, lambda event: None)
+        screen = SimpleNamespace(call=AsyncMock(), send=AsyncMock())
+        live.screen = screen
+
+        self.assertIsNone(await live.copy(client, False))
+        live.login = "linkedin"
+        self.assertIsNone(await live.copy(client, False))
+        live.controller = object()
+        self.assertIsNone(await live.copy(client, False))
+        screen.call.assert_not_awaited()
+        screen.send.assert_not_awaited()
+
+    async def test_cut_deletes_a_nonempty_selection_after_copying_it(self):
+        live, client, screen = self.controlled("copied text")
+        calls = []
+
+        async def evaluate(*args):
+            calls.append(("evaluate",))
+            return {"result": {"value": "copied text"}}
+
+        async def send(*args):
+            calls.append(args)
+
+        screen.call.side_effect = evaluate
+        screen.send.side_effect = send
+
+        self.assertEqual(await live.copy(client, True), "copied text")
+        delete = {"key": "Delete", "code": "Delete", "windowsVirtualKeyCode": 46}
+        self.assertEqual(calls, [
+            ("evaluate",),
+            ("Input.dispatchKeyEvent", {"type": "keyDown", **delete}),
+            ("Input.dispatchKeyEvent", {"type": "keyUp", **delete}),
+        ])
+
+    async def test_cut_with_an_empty_selection_sends_no_delete_key(self):
+        live, client, screen = self.controlled("")
+
+        self.assertIsNone(await live.copy(client, True))
+        screen.call.assert_awaited_once()
+        screen.send.assert_not_awaited()
 
 
 class TestRunManager(IsolatedAsyncioTestCase):

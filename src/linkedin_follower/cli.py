@@ -26,7 +26,7 @@ def parse_args(argv=None):
     parser.add_argument("--stop-column", default="Data Confidence",
                         help="stop scanning at this column; pass --stop-column= to scan all columns")
     parser.add_argument("--engines", nargs="+", metavar="ENGINE",
-                        default=["brave", "duckduckgo", "google", "yandex", "yahoo"])
+                        default=["yahoo", "brave", "duckduckgo"])
     parser.add_argument("--state-dir", type=Path, default=Path("data"),
                         help="directory for the URL cache, completion history, and Chrome profile")
     parser.add_argument("--chrome-path", type=Path, default=os.getenv("CHROME_PATH"),

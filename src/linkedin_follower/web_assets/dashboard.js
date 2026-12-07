@@ -4,6 +4,7 @@ const companySearch = byId('company-search');
 const source = byId('source');
 const history = byId('history');
 const canvas = byId('chrome');
+const clip = byId('clip');
 const ctx = canvas.getContext('2d');
 const profiles = new Map();
 let run = null, active = null, socket = null, login = null, control = false;
@@ -171,6 +172,9 @@ function select(item) {
             control = event.enabled;
             if (control) canvas.focus();
             break;
+        case 'clipboard':
+            copyLocal(event.text);
+            return;
         }
         render();
     };
@@ -203,6 +207,30 @@ async function action(operation) {
 function inputChanged() {
     dirty = true;
     render();
+}
+
+let clipboardTimer;
+function copiedFeedback(text) {
+    byId('mode').textContent = `Copied ${text.length} characters`;
+    clearTimeout(clipboardTimer);
+    clipboardTimer = setTimeout(render, 1500);
+}
+
+async function copyLocal(text) {
+    if (window.isSecureContext && navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(text);
+            copiedFeedback(text);
+            return;
+        } catch {
+        }
+    }
+    clip.value = text;
+    clip.focus();
+    clip.select();
+    document.execCommand('copy');
+    canvas.focus();
+    copiedFeedback(text);
 }
 source.addEventListener('change', inputChanged);
 setup.addEventListener('input', inputChanged);
@@ -297,13 +325,48 @@ for (const [dom, kind] of [['pointerdown', 'mousePressed'], ['pointerup', 'mouse
     }, {passive: false});
 }
 
+const shortcuts = new Set(['a', 'c', 'v', 'x', 'y', 'z']);
+const intercepted = new Set();
 for (const [dom, kind] of [['keydown', 'keyDown'], ['keyup', 'keyUp']]) {
     canvas.addEventListener(dom, event => {
         if (!control) return;
+        const key = event.key.toLowerCase();
+        if (event.metaKey || event.ctrlKey) {
+            if (event.altKey || !shortcuts.has(key)) return;
+            if (dom === 'keyup') {
+                if (intercepted.delete(key)) event.preventDefault();
+                return;
+            }
+            if (key === 'v') {
+                clip.value = '';
+                clip.focus();
+                setTimeout(() => {
+                    if (document.activeElement === clip) canvas.focus();
+                }, 0);
+                return;
+            }
+            event.preventDefault();
+            if (key === 'c' || key === 'x') {
+                send({type: 'copy', cut: key === 'x'});
+                return;
+            }
+            if (key === 'a' || key === 'z' || key === 'y') {
+                intercepted.add(key);
+                const down = {type: 'key', kind: 'keyDown', key: event.key, code: event.code,
+                    keyCode: event.keyCode, modifiers: 2 | (event.shiftKey ? 8 : 0)};
+                send(down);
+                send({...down, kind: 'keyUp'});
+            }
+            return;
+        }
+        if (dom === 'keyup' && intercepted.delete(key)) {
+            event.preventDefault();
+            return;
+        }
         if (event.key === 'Escape' && dom === 'keydown') {
             event.preventDefault();
             send({type: 'control', enabled: false});
-        } else if (!(event.metaKey || event.ctrlKey)) {
+        } else {
             event.preventDefault();
             if (event.key.length === 1 && dom === 'keydown') {
                 send({type: 'text', text: event.key});
@@ -314,11 +377,20 @@ for (const [dom, kind] of [['keydown', 'keyDown'], ['keyup', 'keyUp']]) {
         }
     });
 }
-canvas.addEventListener('paste', event => {
+let pastedText = '', pastedAt = 0;
+function paste(event) {
     if (!control) return;
     event.preventDefault();
-    send({type: 'text', text: event.clipboardData.getData('text/plain').slice(0, 1024)});
-});
+    const text = event.clipboardData.getData('text/plain').slice(0, 1024);
+    if (event.target === clip) canvas.focus();
+    const now = performance.now();
+    if (!text || (text === pastedText && now - pastedAt < 100)) return;
+    pastedText = text;
+    pastedAt = now;
+    send({type: 'text', text});
+}
+canvas.addEventListener('paste', paste);
+clip.addEventListener('paste', paste);
 
 action(async () => {
     const item = await listRuns();

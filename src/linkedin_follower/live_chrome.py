@@ -15,15 +15,34 @@ class Screencast:
         self.socket = socket
         self.frame = frame
         self.ids = count(1)
+        self.pending = {}
         self.reader = asyncio.create_task(self.read())
 
     async def send(self, method, params=None):
         await self.socket.send(json.dumps({"id": next(self.ids), "method": method, "params": params or {}}))
 
+    async def call(self, method, params=None, timeout=2):
+        request_id = next(self.ids)
+        response = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = response
+        try:
+            await self.socket.send(json.dumps({"id": request_id, "method": method, "params": params or {}}))
+            event = await asyncio.wait_for(response, timeout)
+        except (TimeoutError, ConnectionClosed, OSError):
+            return None
+        finally:
+            self.pending.pop(request_id, None)
+        return event.get("result") if "error" not in event else None
+
     async def read(self):
         try:
             async for message in self.socket:
                 event = json.loads(message)
+                if "id" in event:
+                    if response := self.pending.get(event["id"]):
+                        if not response.done():
+                            response.set_result(event)
+                    continue
                 if event.get("method") == "Page.screencastFrame":
                     params = event["params"]
                     meta = params["metadata"]
@@ -34,6 +53,11 @@ class Screencast:
                     })
         except ConnectionClosed:
             pass
+        finally:
+            for response in self.pending.values():
+                if not response.done():
+                    response.set_result({"error": "closed"})
+            self.pending.clear()
 
     async def close(self):
         self.reader.cancel()
@@ -95,6 +119,31 @@ class LiveChrome:
         if self.login and self.controller is client and self.screen is not None:
             with suppress(ConnectionClosed):
                 await self.screen.send(method, params)
+
+    async def copy(self, client, cut: bool) -> str | None:
+        if not (self.login and self.controller is client and self.screen is not None):
+            return None
+        expression = ("(() => { const e = document.activeElement; "
+                      "if (e && typeof e.selectionStart === 'number') { "
+                      "if ((e.type || '').toLowerCase() === 'password') return ''; "
+                      "return e.value.slice(e.selectionStart, e.selectionEnd); } "
+                      "return String(getSelection()); })()")
+        with suppress(ConnectionClosed):
+            result = await self.screen.call(
+                "Runtime.evaluate", {"expression": expression, "returnByValue": True},
+            )
+            if not isinstance(result, dict):
+                return None
+            value = result.get("result", {}).get("value")
+            if not isinstance(value, str) or not value:
+                return None
+            text = value[:10000]
+            if cut:
+                delete = {"key": "Delete", "code": "Delete", "windowsVirtualKeyCode": 46}
+                await self.screen.send("Input.dispatchKeyEvent", {"type": "keyDown", **delete})
+                await self.screen.send("Input.dispatchKeyEvent", {"type": "keyUp", **delete})
+            return text
+        return None
 
     async def close(self):
         if self.screen is not None:

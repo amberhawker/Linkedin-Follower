@@ -61,6 +61,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 #placeholder { padding: 14px; text-align: center; }
 #chrome { display: block; width: 100%; height: auto; }
 #chrome:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
+#clip { position: absolute; left: -10000px; top: 0; width: 1px; height: 1px; opacity: 0; }
 #login-status { margin-top: 6px; color: var(--amber); }
 #screen ~ .actions { margin-top: 8px; }
 #notice { min-height: 1.5em; margin: 5px 0; color: var(--amber); }

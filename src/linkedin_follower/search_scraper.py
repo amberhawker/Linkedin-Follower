@@ -9,7 +9,7 @@ from ddgs.exceptions import DDGSException
 from linkedin_follower.platforms import LINKEDIN, Platform
 
 logger = logging.getLogger(__name__)
-DEFAULT_ENGINES = ("brave", "duckduckgo", "google", "yandex", "yahoo")
+DEFAULT_ENGINES = ("yahoo", "brave", "duckduckgo")
 
 
 class SearchScraper:

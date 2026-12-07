@@ -93,6 +93,7 @@ def dashboard(default_platform):
         <a id="export" hidden>Export CSV</a></section>
         <section class="display"><div class="heading"><h2>Live Chrome</h2><span id="mode">View only</span></div>
         <div id="screen"><canvas id="chrome" tabindex="0" hidden aria-label="Live Chrome view"></canvas>
+        <textarea id="clip" aria-hidden="true" tabindex="-1"></textarea>
         <p id="placeholder">Waiting for Chrome</p></div>
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
@@ -340,6 +341,10 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                     case "recheck":
                         if live.login:
                             live.recheck.set()
+                    case "copy":
+                        text = await live.copy(socket, event.get("cut") is True)
+                        if text:
+                            await socket.send_json({"type": "clipboard", "text": text})
                     case "mouse" | "key" | "text":
                         if command := input_command(event):
                             await live.input(socket, *command)
@@ -409,8 +414,13 @@ def input_command(event):
                 key_code = event.get("keyCode")
                 if type(key_code) is int and 0 <= key_code <= 255:
                     params["windowsVirtualKeyCode"] = key_code
-                if type(event.get("modifiers")) is int and 0 <= event["modifiers"] <= 15:
-                    params["modifiers"] = event["modifiers"]
+                modifiers = event.get("modifiers")
+                if type(modifiers) is int and 0 <= modifiers <= 15:
+                    params["modifiers"] = modifiers
+                    if kind == "keyDown" and modifiers & 2:
+                        commands = {"a": "selectAll", "z": "redo" if modifiers & 8 else "undo", "y": "redo"}
+                        if command := commands.get(key.lower()):
+                            params["commands"] = [command]
                 return "Input.dispatchKeyEvent", params
     return None
 
