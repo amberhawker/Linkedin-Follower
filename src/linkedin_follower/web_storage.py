@@ -50,6 +50,9 @@ class UserStorage:
             pending.replace(marker)
         else:
             return None
+        complete = self.users / ".legacy-complete"
+        if complete.exists():
+            return owner
         state, profile = self.paths(owner)
 
         for name in ("urlcache.json", "succeedlist.csv", "suceedlist.csv", "chrome_profile", *PLATFORMS):
@@ -64,4 +67,5 @@ class UserStorage:
             old_path = state / old_account.csv_path.relative_to(self.state_dir)
             if old_path != account.csv_path:
                 move_legacy(old_path, account.csv_path)
+        complete.touch()
         return owner

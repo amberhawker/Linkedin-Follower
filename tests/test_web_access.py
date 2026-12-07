@@ -240,6 +240,22 @@ class TestWebAccess(TestCase):
             self.assertFalse(amber_profile.exists())
             self.assertFalse(amber_state.exists())
 
+    def test_recreated_cli_state_is_not_migrated_on_dashboard_restart(self):
+        cli = RunState(self.directory)
+        cli.remember(URL, "Todd", "Original Org")
+        users = UserStorage(self.directory, None)
+        with TestClient(self.app(users=users, admins=(TODD,))):
+            pass
+        cli = RunState(self.directory)
+        cli.remember(URL, "Todd", "New CLI Org")
+        with TestClient(self.app(users=UserStorage(self.directory, None), admins=(AMBER, TODD))) as client:
+            self.assertEqual(client.get("/api/runs", headers=self.headers()).status_code, 200)
+        migrated = RunState(users.paths(TODD)[0])
+        migrated.load()
+        self.assertEqual(migrated.lookup("Todd", "Original Org"), URL)
+        cli.load()
+        self.assertEqual(cli.lookup("Todd", "New CLI Org"), URL)
+
     def test_real_runner_selects_each_owners_profile_and_completion_state(self):
         users = UserStorage(self.directory, None)
         execute = real_runner(self.directory, None, None, users=users)
