@@ -7,6 +7,7 @@ const canvas = byId('chrome');
 const clip = byId('clip');
 const ctx = canvas.getContext('2d');
 const profiles = new Map();
+const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
 let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
@@ -58,13 +59,20 @@ function render() {
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
     byId('placeholder').textContent = run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
+    byId('verbose').disabled = !run || run.owned === false;
+    byId('verbose').setAttribute('aria-pressed', String(verboseRuns.has(run?.id)));
 }
 
-function appendLog(message) {
+function appendLog(message, verbose = false) {
     const line = document.createElement('li');
     line.textContent = message;
+    if (verbose) {
+        line.className = 'verbose-line';
+        line.hidden = !verboseRuns.has(run?.id);
+    }
     byId('log').prepend(line);
-    if (byId('log').children.length > 100) byId('log').lastChild.remove();
+    const lines = byId('log').querySelectorAll(verbose ? '.verbose-line' : 'li:not(.verbose-line)');
+    if (lines.length > (verbose ? 150 : 100)) lines[lines.length - 1].remove();
 }
 
 function updateProfile(event, profile) {
@@ -149,6 +157,9 @@ function select(item) {
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
     socket = connection;
+    connection.onopen = () => {
+        if (socket === connection && verboseRuns.has(item.id)) send({type: 'verbose', enabled: true});
+    };
     connection.onmessage = ({ data }) => {
         if (socket !== connection) return;
         const event = JSON.parse(data);
@@ -169,6 +180,7 @@ function select(item) {
             break;
         }
         case 'log': appendLog(event.message); break;
+        case 'verbose': appendLog(event.message, true); break;
         case 'frame': draw(event); return;
         case 'frame_clear': clearFrame(); break;
         case 'login_required':
@@ -200,6 +212,16 @@ function select(item) {
         }, 1500);
     };
 }
+
+byId('verbose').addEventListener('click', () => {
+    if (!run || run.owned === false) return;
+    const enabled = !verboseRuns.has(run.id);
+    if (enabled) verboseRuns.add(run.id);
+    else verboseRuns.delete(run.id);
+    for (const line of byId('log').querySelectorAll('.verbose-line')) line.hidden = !enabled;
+    send({type: 'verbose', enabled});
+    render();
+});
 
 async function action(operation) {
     pending = true;

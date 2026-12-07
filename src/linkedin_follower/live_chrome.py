@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from linkedin_follower.run_debug import debug
 from linkedin_follower.setup import LoginRequiredError
 
 
@@ -51,6 +52,14 @@ class Screencast:
                         "type": "frame", "jpeg": params["data"],
                         "width": meta["deviceWidth"], "height": meta["deviceHeight"],
                     })
+                elif event.get("method") == "Runtime.consoleAPICalled":
+                    params = event["params"]
+                    text = " ".join(str(arg.get("value", arg.get("description", "")))[:300]
+                                    for arg in params.get("args", ())[:8])
+                    debug("Console · %s · %s", params["type"], text)
+                elif event.get("method") == "Runtime.exceptionThrown":
+                    details = event["params"]["exceptionDetails"]
+                    debug("Console · error · %s", details.get("exception", {}).get("description") or details["text"])
         except ConnectionClosed:
             pass
         finally:
@@ -87,6 +96,7 @@ class LiveChrome:
         endpoint = urlunsplit((cdp.scheme, cdp.netloc, f"/devtools/page/{page.page_id}", "", ""))
         self.screen = Screencast(await connect(endpoint, proxy=None, close_timeout=1), self.frame)
         self.target = target
+        await self.screen.send("Runtime.enable")
         await self.screen.send("Page.bringToFront")
         await self.screen.send("Page.startScreencast", {"format": "jpeg", "quality": 70, "maxWidth": 1200, "maxHeight": 800})
 

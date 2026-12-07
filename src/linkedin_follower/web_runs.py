@@ -14,6 +14,7 @@ from linkedin_follower.browser_driver import BrowserDriver
 from linkedin_follower.discovery import DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.live_chrome import LiveChrome
+from linkedin_follower.run_debug import sink
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import BrowserStartupError
@@ -22,6 +23,7 @@ from linkedin_follower.web_storage import owner_key
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 10 * 1024 * 1024
+VERBOSE_LIMIT = 150
 
 
 @dataclass
@@ -63,6 +65,10 @@ class RunStore:
                 id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
+            CREATE TABLE IF NOT EXISTS verbose (
+                id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS verbose_run ON verbose(run_id, id);
             UPDATE runs SET state = 'interrupted' WHERE state IN ('running', 'stopping', 'queued');
         """)
         with self.db:
@@ -111,6 +117,18 @@ class RunStore:
     def events(self, run_id, after=0):
         return [{"id": row["id"], **json.loads(row["data"])} for row in self.db.execute(
             "SELECT id, data FROM events WHERE run_id=? AND id>? ORDER BY id", (run_id, after),
+        )]
+
+    def add_verbose(self, run_id, message):
+        with self.db:
+            self.db.execute("INSERT INTO verbose (run_id, message) VALUES (?, ?)", (run_id, message[:1000]))
+            self.db.execute("""DELETE FROM verbose WHERE run_id=? AND id <= (
+                SELECT id FROM verbose WHERE run_id=? ORDER BY id DESC LIMIT 1 OFFSET ?
+            )""", (run_id, run_id, VERBOSE_LIMIT))
+
+    def verbose(self, run_id, after=0):
+        return [{"id": row["id"], "type": "verbose", "message": row["message"]} for row in self.db.execute(
+            "SELECT id, message FROM verbose WHERE run_id=? AND id>? ORDER BY id", (run_id, after),
         )]
 
     def upload_path(self, run_id, owner=None):
@@ -186,6 +204,16 @@ class RunManager:
         state = "failed"
         completed = 0
         stopped_platforms = ()
+        loop = asyncio.get_running_loop()
+
+        def add_verbose(message):
+            if self.run_id == run_id:
+                try:
+                    self.store.add_verbose(run_id, message)
+                except sqlite3.Error:
+                    logger.warning("Could not save verbose output.")
+                else:
+                    self.changed()
 
         def publish(event):
             self.store.add_event(run_id, event)
@@ -203,6 +231,7 @@ class RunManager:
                 self.changed()
 
         self.live = LiveChrome(publish, set_frame)
+        token = sink.set(lambda message: loop.call_soon_threadsafe(add_verbose, message))
         try:
             kwargs = {}
             if options.company_search is not None:
@@ -230,6 +259,7 @@ class RunManager:
             logger.error("Web run failed (%s).", type(exc).__name__)
             publish({"type": "log", "message": "Run failed. Check the worker terminal for details."})
         finally:
+            sink.reset(token)
             try:
                 await self.live.close()
             finally:

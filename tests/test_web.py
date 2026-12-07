@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
 from linkedin_follower.live_chrome import LiveChrome, Screencast
+from linkedin_follower.run_debug import sink
 from linkedin_follower.setup import BrowserStartupError
 from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
@@ -75,6 +76,19 @@ class FakeCDPSocket:
 
 
 class TestLiveChrome(IsolatedAsyncioTestCase):
+    async def test_console_is_relayed_to_the_run_debug_sink(self):
+        socket = FakeCDPSocket()
+        messages = []
+        token = sink.set(messages.append)
+        screen = Screencast(socket, lambda frame: None)
+        sink.reset(token)
+        socket.incoming.put_nowait(json.dumps({"method": "Runtime.consoleAPICalled", "params": {
+            "type": "warning", "args": [{"value": "Example warning"}],
+        }}))
+        await asyncio.sleep(0)
+        await screen.close()
+        self.assertEqual(messages, ["Console · warning · Example warning"])
+
     async def test_screencast_call_resolves_only_the_matching_response_id(self):
         socket = FakeCDPSocket()
         screen = Screencast(socket, lambda frame: None)
@@ -255,6 +269,23 @@ class TestWeb(TestCase):
         self.assertEqual(list((self.directory / "web" / "uploads").iterdir()), [])
         self.upload()
         self.assertEqual(len(list((self.directory / "web" / "uploads").iterdir())), 1)
+
+    def test_verbose_requires_opt_in_and_replays_only_the_selected_run(self):
+        self.sign_in()
+        run_id, other = self.upload(), self.upload()
+        store = self.client.app.state.manager.store
+        async def seed():
+            for index in range(151):
+                store.add_verbose(run_id, f"line {index}")
+            store.add_verbose(other, "Not this run")
+            return len(store.verbose(run_id))
+        self.assertEqual(self.client.portal.call(seed), 150)
+        with self.client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+            self.assertEqual(socket.receive_json()["type"], "run")
+            socket.send_json({"type": "verbose", "enabled": True})
+            for index in range(1, 151):
+                event = socket.receive_json()
+                self.assertEqual((event["type"], event["message"]), ("verbose", f"line {index}"))
 
     def test_start_stop_events_export_and_history(self):
         self.sign_in()
