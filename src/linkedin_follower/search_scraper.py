@@ -1,8 +1,10 @@
 import logging
+import os
 import random
 import time
 from collections.abc import Callable, Sequence
 
+import requests
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
@@ -18,6 +20,68 @@ class SearchScraper:
         if not self.engines:
             raise ValueError("Provide at least one search engine.")
         self.engine = DDGS(timeout=10)
+        self.brave_api_key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
+
+    def _backends(self):
+        for backend in self.engines:
+            group = [name for item in backend.split(",") if (name := item.strip())]
+            if self.brave_api_key and "brave" in group:
+                public = []
+                for name in group:
+                    if name == "brave":
+                        if public:
+                            yield ",".join(public)
+                            public = []
+                        yield name
+                    else:
+                        public.append(name)
+                if public:
+                    yield ",".join(public)
+            else:
+                yield backend
+
+    def _brave_api_page(self, query: str, count: int, offset: int):
+        try:
+            response = requests.get(
+                "https://api.search.brave.com/res/v1/web/search",
+                params={"q": query, "count": count, "offset": offset, "result_filter": "web"},
+                headers={"X-Subscription-Token": self.brave_api_key}, timeout=10, allow_redirects=False,
+            )
+            if response.status_code != 200:
+                raise DDGSException(f"Brave Search API returned HTTP {response.status_code}.")
+            data = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise DDGSException("Brave Search API request failed.") from exc
+        web = data.get("web", {}) if isinstance(data, dict) else None
+        rows = web.get("results", []) if isinstance(web, dict) else None
+        if not isinstance(rows, list):
+            raise DDGSException("Brave Search API returned an invalid response.")
+        query_info = data.get("query")
+        more = query_info.get("more_results_available") if isinstance(query_info, dict) else None
+        return rows, more
+
+    def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool]):
+        if max_results <= 0:
+            return []
+        count = min(max_results, 20)
+        results = {}
+        for offset in range(10):
+            if stop_check():
+                break
+            try:
+                rows, more = self._brave_api_page(query, count, offset)
+            except DDGSException as exc:
+                if not results:
+                    raise
+                logger.warning("%s Keeping results from earlier pages.", exc)
+                break
+            for row in rows:
+                if isinstance(row, dict) and (url := row.get("url")) and isinstance(url, str):
+                    results.setdefault(url, {"href": url, "title": row.get("title", ""),
+                                             "body": row.get("description", "")})
+            if len(results) >= max_results or more is False or (more is not True and len(rows) < count):
+                break
+        return list(results.values())[:max_results]
 
     @staticmethod
     def _wait(seconds: float, stop_check: Callable[[], bool]) -> bool:
@@ -42,17 +106,24 @@ class SearchScraper:
 
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
-        for attempt, backend in enumerate(self.engines):
+        backends = tuple(self._backends())
+        for attempt, backend in enumerate(backends):
             if stop_check():
                 return
             try:
-                results = self.engine.text(query, max_results=max_results, backend=backend)
+                if backend == "brave" and self.brave_api_key:
+                    results = self._brave_api_results(query, max_results, stop_check)
+                else:
+                    results = self.engine.text(query, max_results=max_results, backend=backend)
                 profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
                 if profiles:
                     yield profiles
             except DDGSException as exc:
                 if type(exc) is DDGSException and exc.args == ("No results found.",):
                     continue
-                logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)
-                if attempt + 1 < len(self.engines) and self._wait(min(10 * 2**attempt, 30), stop_check):
+                if backend == "brave" and self.brave_api_key:
+                    logger.warning("%s", exc)
+                else:
+                    logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)
+                if attempt + 1 < len(backends) and self._wait(min(10 * 2**attempt, 30), stop_check):
                     return

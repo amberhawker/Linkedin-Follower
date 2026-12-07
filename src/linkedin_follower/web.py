@@ -22,9 +22,11 @@ from websockets.exceptions import ConnectionClosed
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+from linkedin_follower.web_access import CloudflareAccess
 from linkedin_follower.web_runs import (
     MAX_UPLOAD, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
 )
+from linkedin_follower.web_storage import UserStorage
 
 COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
@@ -105,7 +107,8 @@ def dashboard(default_platform):
         <script src="/dashboard.js" defer></script>""")
 
 
-def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, discover=real_discovery):
+def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, discover=real_discovery,
+               access=None, admins=()):
     token = secrets.token_urlsafe(32)
 
     @asynccontextmanager
@@ -124,20 +127,46 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             return True
         return hmac.compare_digest(connection.cookies.get(COOKIE, "").encode(), token.encode())
 
+    async def access_user(connection):
+        return await access.identity(connection.headers.get("Cf-Access-Jwt-Assertion"))
+
     def manager(connection):
-        if not allowed(connection):
+        if access is None and not allowed(connection):
             raise HTTPException(401, "Sign in first.")
         return app.state.manager
 
-    def run_for(current, run_id):
+    def owner_of(request):
+        return request.state.owner if access is not None else None
+
+    def run_for(current, run_id, owner, *, administer=False):
         run = current.store.get(run_id)
-        if run is None:
+        if run is None or (run["owner"] != owner and not (
+            administer and owner in admins and run["owner"] is not None
+        )):
             raise HTTPException(404, "Run not found.")
         return run
 
+    def run_view(current, run, owner):
+        if access is None:
+            return {key: value for key, value in run.items() if key != "owner"}
+        view = {**run, "queue_position": current.queue_position(run["id"])}
+        if run["owner"] == owner:
+            return {**view, "owned": True}
+        return {**view, "owned": False, "options": {"platform": run["options"]["platform"]}}
+
+    def active_for(current, owner):
+        active = current.store.get(current.run_id) if current.run_id else None
+        if active and (active["owner"] == owner or (owner in admins and active["owner"] is not None)):
+            return active["id"]
+        return None
+
     @app.middleware("http")
     async def protect(request, call_next):
-        if not password and request.url.hostname not in LOOPBACK:
+        if access is not None:
+            request.state.owner = await access_user(request)
+            if request.state.owner is None:
+                return Response(status_code=401)
+        elif not password and request.url.hostname not in LOOPBACK:
             return Response(status_code=403)
         if request.method == "POST" and (
             request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
@@ -156,15 +185,15 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
 
     @app.get("/")
     async def home(request: Request):
-        return dashboard(default_platform) if allowed(request) else RedirectResponse("/login")
+        return dashboard(default_platform) if access is not None or allowed(request) else RedirectResponse("/login")
 
     @app.get("/login")
     async def login_form(request: Request):
-        return RedirectResponse("/") if allowed(request) else login_page()
+        return RedirectResponse("/") if access is not None or allowed(request) else login_page()
 
     @app.post("/login")
     async def sign_in(request: Request):
-        if not password:
+        if access is not None or not password:
             return RedirectResponse("/", 303)
         data = bytearray()
         async for chunk in request.stream():
@@ -190,7 +219,12 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     @app.get("/api/runs")
     async def history(request: Request):
         current = manager(request)
-        return {"runs": current.store.history(), "active": current.run_id}
+        owner = owner_of(request)
+        runs = current.store.history(owner, admin=owner in admins)
+        response = {"runs": [run_view(current, run, owner) for run in runs], "active": active_for(current, owner)}
+        if access is not None:
+            response["multi_user"] = True
+        return response
 
     @app.post("/api/runs", status_code=201)
     async def upload(
@@ -203,7 +237,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         options = RunOptions(platform, organization_column, [col.strip() for col in skip_columns.split(",") if col.strip()],
                              stop_column)
         run_id = upload_id()
-        path = current.store.upload_path(run_id)
+        owner = owner_of(request)
+        path = current.store.upload_path(run_id, owner)
+        path.parent.mkdir(parents=True, exist_ok=True)
         saved = False
         try:
             size = 0
@@ -217,9 +253,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 people = await asyncio.to_thread(validate_workbook, path, options)
             except Exception:
                 raise HTTPException(422, "Cannot read an .xlsx with people in the selected columns. Check the workbook and column names.") from None
-            run = current.store.new(run_id, options, people)
+            run = current.store.new(run_id, options, people, owner=owner)
             saved = True
-            return run
+            return run_view(current, run, owner)
         finally:
             if not saved:
                 path.unlink(missing_ok=True)
@@ -251,30 +287,37 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         if not matches:
             raise HTTPException(404, "No matching LinkedIn profiles found.")
         options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
-        return current.store.new(upload_id(), options, len(matches), discovered=matches)
+        owner = owner_of(request)
+        run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
+        return run_view(current, run, owner)
 
     @app.post("/api/runs/{run_id}/start", status_code=202)
     async def start(request: Request, run_id: str):
         current = manager(request)
-        run = run_for(current, run_id)
-        if current.run_id or run["state"] != "ready":
+        owner = owner_of(request)
+        run = run_for(current, run_id, owner)
+        if run["state"] != "ready" or (access is None and current.run_id):
             raise HTTPException(409, "Only one run may be active, and a saved run can only start once.")
-        current.start(run)
-        return current.store.get(run_id)
+        current.start(run, allow_queue=access is not None)
+        return run_view(current, current.store.get(run_id), owner)
 
     @app.post("/api/runs/{run_id}/stop", status_code=202)
     async def stop(request: Request, run_id: str):
         current = manager(request)
-        run_for(current, run_id)
-        if current.run_id != run_id:
+        owner = owner_of(request)
+        run = run_for(current, run_id, owner, administer=True)
+        if run["state"] == "queued":
+            current.cancel_queued(run_id)
+        elif current.run_id == run_id:
+            current.stop()
+        else:
             raise HTTPException(409, "That run is not active.")
-        current.stop()
-        return current.store.get(run_id)
+        return run_view(current, current.store.get(run_id), owner)
 
     @app.get("/api/runs/{run_id}/results.csv")
     async def export(request: Request, run_id: str):
         current = manager(request)
-        run = run_for(current, run_id)
+        run = run_for(current, run_id, owner_of(request))
         company_search = run["options"].get("company_search")
         results = {}
         for event in current.store.events(run_id):
@@ -296,11 +339,17 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
 
     @app.websocket("/ws/{run_id}")
     async def stream(socket: WebSocket, run_id: str):
-        if not allowed(socket) or not same_origin(socket) or (not password and socket.url.hostname not in LOOPBACK):
+        owner = await access_user(socket) if access is not None else None
+        authenticated = owner is not None if access is not None else (
+            allowed(socket) and (password or socket.url.hostname in LOOPBACK)
+        )
+        if not authenticated or not same_origin(socket):
             await socket.close(code=1008)
             return
         current = app.state.manager
-        if current.store.get(run_id) is None:
+        try:
+            run_for(current, run_id, owner)
+        except HTTPException:
             await socket.close(code=1008)
             return
         await socket.accept()
@@ -313,13 +362,14 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             while True:
                 await changed.wait()
                 changed.clear()
-                run = current.store.get(run_id)
+                run = run_view(current, current.store.get(run_id), owner)
                 for event in current.store.events(run_id, cursor):
                     await socket.send_json(event)
                     cursor = event["id"]
-                if last_run != (run, current.run_id):
-                    last_run = (run, current.run_id)
-                    await socket.send_json({"type": "run", "run": run, "active": current.run_id})
+                active = active_for(current, owner)
+                if last_run != (run, active):
+                    last_run = (run, active)
+                    await socket.send_json({"type": "run", "run": run, "active": active})
                 frame = current.frame if current.run_id == run_id and current.frame else None
                 if frame is not last_frame:
                     last_frame = frame
@@ -358,7 +408,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             pass
         finally:
             current.listeners.discard(changed)
-            if current.live is not None:
+            if current.run_id == run_id and current.live is not None:
                 current.live.control(socket, False)
             for task in tasks:
                 task.cancel()
@@ -436,7 +486,13 @@ def serve(argv):
     parser.add_argument("--profile-dir", type=Path, default=os.getenv("CHROME_PROFILE_DIR"))
     args = parser.parse_args(argv)
     password = os.getenv("WEB_PASSWORD", "").strip()
-    if not password and args.host not in LOOPBACK:
+    team = os.getenv("CF_ACCESS_TEAM_DOMAIN", "").strip()
+    audience = os.getenv("CF_ACCESS_AUD", "").strip()
+    try:
+        access = CloudflareAccess(team, audience) if team or audience else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    if access is None and not password and args.host not in LOOPBACK:
         parser.error("Set WEB_PASSWORD, or explicitly bind to localhost for passwordless local use.")
     if not os.getenv("HATZ_API_KEY", "").strip():
         parser.error("Set HATZ_API_KEY in .env or the environment before running.")
@@ -445,8 +501,14 @@ def serve(argv):
         parser.error(f"Choose a supported FOLLOWER_PLATFORM: {', '.join(PLATFORMS)}.")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     state_dir = args.state_dir.expanduser()
-    app = create_app(state_dir, password=password, execute=real_runner(state_dir, args.chrome_path, args.profile_dir),
-                     default_platform=default_platform)
+    admins = tuple(email.strip().casefold() for email in os.getenv("WEB_ADMIN_EMAILS", "").split(",") if email.strip())
+    try:
+        users = UserStorage(state_dir, args.profile_dir) if access is not None else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    app = create_app(state_dir, password=password,
+                     execute=real_runner(state_dir, args.chrome_path, args.profile_dir, users=users),
+                     default_platform=default_platform, access=access, admins=admins)
     trusted_proxies = args.trusted_proxies.strip()
     uvicorn.run(app, host=args.host or "127.0.0.1", port=args.port, proxy_headers=bool(trusted_proxies),
                 forwarded_allow_ips=trusted_proxies, access_log=False, ws_max_size=8192)

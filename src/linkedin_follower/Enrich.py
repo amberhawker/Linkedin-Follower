@@ -49,6 +49,7 @@ class Enrichinator:
         org_name: str = "Organization",
         skip_cols: list[str] | None = None,
         break_name: str = "Data Confidence",
+        single_browser: bool = False,
     ):
         self.hatz = hatz
         self.engine = engine
@@ -59,6 +60,7 @@ class Enrichinator:
         self.org_name = org_name
         self.skip_cols = {"Phone"} if skip_cols is None else set(skip_cols)
         self.break_name = break_name
+        self.single_browser = single_browser
 
     def import_data(self) -> list[Person]:
         return read_people(self.input_path, self.org_name, self.skip_cols, self.break_name)
@@ -146,6 +148,10 @@ class Enrichinator:
                     continue
                 if key not in sessions:
                     if state.profile_key not in runtimes:
+                        if self.single_browser:
+                            await stack.aclose()
+                            runtimes.clear()
+                            sessions.clear()
                         runtimes[state.profile_key] = await stack.enter_async_context(
                             self.browser.session(state.profile_dir)
                         )

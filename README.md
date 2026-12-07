@@ -33,6 +33,8 @@ python run.py --input outreach.xlsx --organization-column Company --skip-columns
 
 LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. If a person has a cached Instagram URL, it can still be followed in LinkedIn mode, and vice versa. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
 
+If the public search engines are throttled, I can set `BRAVE_SEARCH_API_KEY` in `.env` to use the [Brave Web Search API](https://api-dashboard.search.brave.com/) for the Brave search step. Without a key, Follower uses the same public search engines as before.
+
 ## Login and saved progress
 
 Sign into Chrome when the app asks; it checks a platform only when there's something to open there. It waits for login on the selected platform in headed mode, but skips cached items on the other platform if you're signed out there. A login wall or an action limit stops that platform, not the rest of the run.
@@ -67,6 +69,14 @@ In the dashboard I switch **Input** to **Company search · LinkedIn**, enter com
 I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.
 
 Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, then open `http://YOUR_TAILSCALE_IP:8765` from another device on my tailnet. I don't expose the port publicly.
+
+### Sharing through Cloudflare Access
+
+I create a self-hosted Access app for the dashboard hostname, allow only the people who need it, and set `CF_ACCESS_TEAM_DOMAIN` to the Access team hostname and `CF_ACCESS_AUD` to the **Application Audience (AUD)** from that app. Access mode uses the signed Access login instead of `WEB_PASSWORD`; leaving both Access settings blank keeps the single-user dashboard.
+
+I put my admin emails in `WEB_ADMIN_EMAILS`, comma-separated. Everyone starts with their own empty history and Chrome profile, and signs into LinkedIn or Instagram through the live view. Admins can see run progress and stop runs, but can't open someone else's Chrome or download their results.
+
+One run holds Chrome at a time, including while it waits for sign-in. Other starts join a queue; I can see my position and cancel while I wait. Queued runs are marked interrupted if the server restarts.
 
 ## Docker
 
