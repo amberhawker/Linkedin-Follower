@@ -70,6 +70,20 @@ class TestDiscovery(TestCase):
         self.assertEqual([(call.kwargs["params"]["count"], call.kwargs["params"]["offset"])
                           for call in request.call_args_list], [(20, 0), (20, 1)])
 
+    def test_brave_api_routes_explicit_brave_out_of_a_ddgs_group(self):
+        args = parse_args(["--engines", "brave,duckduckgo"])
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(args.engines)
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        payload = {"web": {"results": [{"url": TODD}]}}
+        with patch("linkedin_follower.search_scraper.requests.get",
+                   return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
+            batches = list(search.iter_profile_batches("Acme"))
+        self.assertEqual([[row["href"] for row in batch] for batch in batches], [[TODD], [AMBER]])
+        request.assert_called_once()
+        search.engine.text.assert_called_once_with("Acme", max_results=5, backend="duckduckgo")
+
     def test_brave_api_follows_more_results_flag_on_short_pages(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(["brave"])

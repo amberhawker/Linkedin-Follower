@@ -22,6 +22,24 @@ class SearchScraper:
         self.engine = DDGS(timeout=10)
         self.brave_api_key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
 
+    def _backends(self):
+        for backend in self.engines:
+            group = [name.strip() for name in backend.split(",")]
+            if self.brave_api_key and "brave" in group:
+                public = []
+                for name in group:
+                    if name == "brave":
+                        if public:
+                            yield ",".join(public)
+                            public = []
+                        yield name
+                    else:
+                        public.append(name)
+                if public:
+                    yield ",".join(public)
+            else:
+                yield backend
+
     def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool]):
         if max_results <= 0:
             return []
@@ -76,7 +94,8 @@ class SearchScraper:
 
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
-        for attempt, backend in enumerate(self.engines):
+        backends = tuple(self._backends())
+        for attempt, backend in enumerate(backends):
             if stop_check():
                 return
             try:
@@ -94,5 +113,5 @@ class SearchScraper:
                     logger.warning("%s", exc)
                 else:
                     logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)
-                if attempt + 1 < len(self.engines) and self._wait(min(10 * 2**attempt, 30), stop_check):
+                if attempt + 1 < len(backends) and self._wait(min(10 * 2**attempt, 30), stop_check):
                     return
