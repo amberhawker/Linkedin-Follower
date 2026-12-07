@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from linkedin_follower.Enrich import Enrichinator, read_people
 from linkedin_follower.browser_driver import BrowserDriver
 from linkedin_follower.discovery import DiscoveredProfile, discover_profiles
-from linkedin_follower.hatz import HatzAdapter
+from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError
 from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.run_debug import sink
 from linkedin_follower.platforms import PLATFORMS
@@ -250,7 +250,7 @@ class RunManager:
             state = "interrupted"
             completed = None
             raise
-        except BrowserStartupError as exc:
+        except (BrowserStartupError, HatzProfileMatchError) as exc:
             completed = None
             logger.error("%s", exc)
             publish({"type": "log", "message": str(exc)})
