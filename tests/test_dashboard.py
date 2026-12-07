@@ -44,3 +44,136 @@ class TestDashboard(TestCase):
             });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_people_search_preserves_live_chrome_and_restores_previous_selection(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+            const previous = {id: 'previous', state: 'running', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const sends = [];
+            const connections = [];
+            let discoveryResponse;
+            const context = vm.createContext({
+                document: {getElementById: get}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                FormData: class { get(key) { return {company: 'Acme', roles: 'Recruiter', limit: '2'}[key]; } },
+                fetch: async path => {
+                    sends.push(path);
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: previous.state === 'running' ? previous.id : null, runs: [previous]}
+                        : discoveryResponse};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const submit = () => get('company-search').submit({preventDefault() {}});
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            (async () => {
+                await tick();
+                const live = connections[0];
+                get('source').value = 'company';
+                get('source').change();
+                submit();  // The submit handler must also guard against programmatic submission.
+                assert.equal(live.closed, undefined);
+                assert.equal(get('discover').disabled, true);
+                assert.deepEqual(sends, ['/api/runs']);
+
+                previous.state = 'finished';
+                live.onmessage({data: JSON.stringify({type: 'run', run: previous, active: null})});
+                await tick();
+                for (const [state, notice] of [['empty', 'No matching LinkedIn profiles found.'],
+                    ['failed', 'Provider error.'], ['cancelled', 'Search cancelled.']]) {
+                    discoveryResponse = {id: 'job', state, searched: 2, profiles: [],
+                        error: state === 'failed' ? 'Provider error.' : null};
+                    submit();
+                    await tick();
+                    assert.equal(get('history').value, previous.id);
+                    assert.equal(get('run-state').textContent, 'finished');
+                    assert.equal(get('notice').textContent, notice);
+                    assert.equal(connections.at(-1).closed, undefined);
+                }
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_dashboard_discovery_running_status(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener() {}, setAttribute() {}, getContext() {},
+                elements: {}, value: id === 'source' ? 'company' : '',
+            };
+            const context = vm.createContext({document: {getElementById: get}});
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            vm.runInContext("discovery = {id: 'job', state: 'searching', searched: 4, profiles: []}; pending = true; render();", context);
+            assert.equal(get('run-state').textContent, 'Searching…');
+            assert.equal(get('run-count').textContent, '4 searched · 0 found');
+            assert.equal(get('discover').disabled, true);
+            assert.equal(get('start').disabled, true);
+            assert.equal(get('cancel-search').hidden, false);
+            assert.equal(get('cancel-search').disabled, false);
+            vm.runInContext("discovery.state = 'empty'; pending = false; render();", context);
+            assert.equal(get('run-state').textContent, 'No matches');
+            assert.equal(get('discover').disabled, false);
+            assert.equal(get('cancel-search').hidden, true);
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_users_active_run_does_not_block_admin_people_search(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: id === 'source' ? 'company' : '',
+            };
+            const other = {id: 'other', owner: 'other@example.test', owned: false, state: 'running',
+                people: 1, completed: 0, stopped_platforms: [], options: {platform: 'linkedin'}};
+            const requests = [];
+            const context = vm.createContext({
+                document: {getElementById: get}, Option: class {}, setInterval() {},
+                FormData: class { get(key) { return {company: 'Acme', roles: 'Recruiter', limit: '2'}[key]; } },
+                fetch: async path => {
+                    requests.push(path);
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: other.id, multi_user: true, runs: [other]}
+                        : {id: 'job', state: 'empty', searched: 0, profiles: []}};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            (async () => {
+                await tick();
+                assert.equal(get('history').value, other.id);
+                assert.equal(get('discover').disabled, false);
+                get('company-search').submit({preventDefault() {}});
+                await tick();
+                assert.deepEqual(requests, ['/api/runs', '/api/discovery-jobs']);
+                assert.equal(get('history').value, other.id);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
