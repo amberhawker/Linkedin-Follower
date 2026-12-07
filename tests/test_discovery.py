@@ -70,6 +70,17 @@ class TestDiscovery(TestCase):
         self.assertEqual([(call.kwargs["params"]["count"], call.kwargs["params"]["offset"])
                           for call in request.call_args_list], [(20, 0), (20, 1)])
 
+    def test_brave_api_follows_more_results_flag_on_short_pages(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["brave"])
+        search._wait = Mock(return_value=False)
+        pages = [Mock(status_code=200, json=Mock(return_value={
+            "query": {"more_results_available": more}, "web": {"results": [{"url": url}]},
+        })) for url, more in [(TODD, True), (AMBER, False)]]
+        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages) as request:
+            self.assertEqual([row["href"] for row in search.search_profile("Acme")], [TODD, AMBER])
+        self.assertEqual([call.kwargs["params"]["offset"] for call in request.call_args_list], [0, 1])
+
     def test_search_continues_after_an_engine_returns_only_unverified_profiles(self):
         search = SearchScraper(["brave", "duckduckgo", "google"])
         search._wait = Mock(return_value=False)
