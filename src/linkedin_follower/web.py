@@ -100,11 +100,12 @@ def dashboard(default_platform):
     platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
                         f'{platform.name}</option>' for key, platform in PLATFORMS.items())
     return page("Dashboard", f"""<main><header class="app-header">
-        <h1><span class="brand-mark" aria-hidden="true">f</span>Follower</h1>
+        <div class="brand"><h1>Follower<span class="brand-mark" aria-hidden="true">↗</span></h1>
+        <p class="brand-context">LinkedIn / Instagram</p></div>
         <div class="readout" role="status"><span id="run-code">Run —</span>
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
         <div class="layout"><section class="setup-panel" aria-labelledby="setup-heading">
-        <h2 id="setup-heading">New run</h2>
+        <h2 id="setup-heading"><span class="section-index" aria-hidden="true">01</span>New run</h2>
         <label class="source-field" for="source">Input<select id="source">
         <option value="workbook">Workbook</option><option value="company">People search · LinkedIn</option></select>
         </label>
@@ -132,19 +133,19 @@ def dashboard(default_platform):
         </div><div class="history-field">
         <label>Run history <select id="history"><option value="">No run</option></select></label>
         <a id="export" hidden>Export CSV</a></div></section>
-        <section class="display" aria-labelledby="chrome-heading"><div class="heading"><h2 id="chrome-heading">Live Chrome</h2><span id="mode">View only</span></div>
+        <section class="display" aria-labelledby="chrome-heading"><div class="heading"><h2 id="chrome-heading"><span class="section-index" aria-hidden="true">02</span>Live Chrome</h2><span id="mode">View only</span></div>
         <div id="screen"><canvas id="chrome" tabindex="0" hidden aria-label="Live Chrome view"></canvas>
         <textarea id="clip" aria-hidden="true" tabindex="-1"></textarea>
         <p id="placeholder">Chrome opens when you start a run</p></div>
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
         <button id="recheck" disabled>Recheck login</button></div></section>
-        <section class="wide" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading">Profiles</h2><span class="hint">Review your matches</span></div>
+        <section class="wide profiles-panel" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading"><span class="section-index" aria-hidden="true">03</span>Profiles</h2></div>
         <div class="table" role="region" aria-label="Profiles table" tabindex="0"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div>
         <p class="empty-state" id="profiles-empty">Validate a workbook or find people to see profiles here.</p>
         <footer id="summary">Total · 0 people · 0 done</footer></section>
-        <section class="wide" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading">Event log</h2>
+        <section class="wide log-panel" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading"><span class="section-index" aria-hidden="true">04</span>Event log</h2>
         <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
         <p class="empty-state" id="log-empty">Run activity will appear here.</p><ol id="log"></ol></section></div></main>
         <script src="/dashboard.js" defer></script>""")
