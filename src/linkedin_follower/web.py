@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
+from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS
 from linkedin_follower.web_runs import (
     MAX_UPLOAD, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
@@ -242,7 +243,10 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         if lock.locked():
             raise HTTPException(409, "A company search is already running.")
         async with lock:
-            matches = await discover(query)
+            try:
+                matches = await discover(query)
+            except HatzProfileMatchError as exc:
+                raise HTTPException(502, str(exc)) from exc
         if not matches:
             raise HTTPException(404, "No matching LinkedIn profiles found.")
         options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))

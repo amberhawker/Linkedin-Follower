@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from requests import HTTPError
+
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
@@ -79,6 +81,22 @@ class TestDiscovery(TestCase):
             browser.assert_not_called()
             self.assertIn("Amber", output.getvalue())
             self.assertIn(f"Amber,Acme,Recruiter,{AMBER}", (Path(directory) / "company-search.csv").read_text())
+
+    def test_dry_run_does_not_replace_csv_when_hatz_request_fails(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch.object(
+            SearchScraper, "iter_profile_batches", return_value=[[{"href": AMBER}]]
+        ), patch("linkedin_follower.hatz.rq.post") as post, patch(
+            "linkedin_follower.browser_driver.BrowserDriver"
+        ) as browser, redirect_stdout(io.StringIO()):
+            post.return_value.raise_for_status.side_effect = HTTPError("401 Unauthorized")
+            path = Path(directory) / "company-search.csv"
+            path.write_text("previous results\n", encoding="utf-8")
+
+            code = main([
+                "--company", "Acme", "--role", "recruiter", "--state-dir", directory, "--dry-run",
+            ])
+            self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
+            browser.assert_not_called()
 
     def test_rejects_workbook_input_and_instagram(self):
         for extra in (["--input", "data.xlsx"], ["--platform", "instagram"]):

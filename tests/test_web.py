@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pandas as pd
 from fastapi.testclient import TestClient
+from requests import HTTPError
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
@@ -209,6 +210,19 @@ class TestWeb(TestCase):
         runner.assert_awaited_once()
         self.assertEqual(runner.call_args.kwargs["discovered"], matches)
         discover.assert_awaited_once()
+
+    def test_company_discovery_reports_hatz_api_failure(self):
+        self.sign_in()
+        with patch.dict("os.environ", {"HATZ_API_KEY": "test"}), patch(
+            "linkedin_follower.web_runs.SearchScraper.iter_profile_batches",
+            return_value=[[{"href": "https://www.linkedin.com/in/todd/"}]],
+        ), patch("linkedin_follower.hatz.rq.post") as post:
+            post.return_value.raise_for_status.side_effect = HTTPError("401 Unauthorized")
+            response = self.client.post("/api/discover", json={"company": "Acme", "roles": ["recruiter"]})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Hatz", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
 
     def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
         todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
