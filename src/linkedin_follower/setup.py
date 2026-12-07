@@ -16,6 +16,8 @@ from stagehand.browser import (
 )
 from stagehand.client_models import LocalBrowserLaunchOptions
 
+from linkedin_follower.run_debug import debug, sink
+
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS, Platform
 from linkedin_follower.state import RunState
 
@@ -58,6 +60,27 @@ def remove_stale_lock(profile: Path):
         return
 
 
+async def read_chrome_stderr(stream):
+    partial = b""
+    while chunk := await stream.read(2048):
+        lines = (partial + chunk).split(b"\n")
+        partial = lines.pop()[-1000:]
+        for line in lines:
+            debug("Chromium · %s", line[:1000].decode(errors="replace"))
+    if partial:
+        debug("Chromium · %s", partial.decode(errors="replace"))
+
+
+async def stop_stderr_reader(reader):
+    reader.cancel()
+    await asyncio.gather(reader, return_exceptions=True)
+
+
+def startup_log(message, *args):
+    logger.info(message, *args)
+    debug(message, *args)
+
+
 @asynccontextmanager
 async def chrome_session(profile_dir, chrome_path=None, *, headless=False, model=None):
     seconds = chrome_start_timeout()
@@ -78,28 +101,32 @@ async def chrome_session(profile_dir, chrome_path=None, *, headless=False, model
                                                  disable_sandbox=_should_disable_chromium_sandbox(options))
                     process = await asyncio.create_subprocess_exec(
                         executable, *flags, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL, start_new_session=sys.platform != "win32",
+                        stderr=asyncio.subprocess.PIPE if sink.get() else asyncio.subprocess.DEVNULL,
+                        start_new_session=sys.platform != "win32",
                     )
+                    if sink.get():
+                        stack.push_async_callback(stop_stderr_reader, asyncio.create_task(read_chrome_stderr(process.stderr)))
                     stack.push_async_callback(_close_chrome_process, process)
-                    logger.info("Chrome process spawned in %.2fs.", monotonic() - started)
+                    startup_log("Chrome process spawned in %.2fs.", monotonic() - started)
                     phase = "CDP connection"
                     phase_started = monotonic()
                     endpoint = f"http://127.0.0.1:{port}"
                     await _wait_for_chrome(endpoint, process)
                     browser = await local_browser.connect(cdp_url=endpoint)
                     stack.push_async_callback(browser.close)
-                    logger.info("Chrome CDP ready in %.2fs.", monotonic() - phase_started)
+                    startup_log("Chrome CDP ready in %.2fs.", monotonic() - phase_started)
                     phase = "Stagehand initialization"
                     phase_started = monotonic()
                     stagehand = await Stagehand.create(browser=browser, model=model)
                     stack.push_async_callback(stagehand.close)
-                    logger.info("Stagehand ready in %.2fs.", monotonic() - phase_started)
+                    startup_log("Stagehand ready in %.2fs.", monotonic() - phase_started)
             except TimeoutError as exc:
                 if attempt == 2:
                     raise BrowserStartupError(f"Chrome timed out during {phase} after two attempts ({seconds:g}s each).") from exc
                 await stack.aclose()
                 remove_stale_lock(profile)
                 logger.warning("Chrome timed out during %s after %.2fs; retrying once.", phase, monotonic() - started)
+                debug("Chrome timed out during %s after %.2fs; retrying once.", phase, monotonic() - started)
                 continue
             except Exception as exc:
                 logger.warning("Chrome startup failed during %s (%s).", phase, type(exc).__name__)

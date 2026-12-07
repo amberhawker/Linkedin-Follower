@@ -9,6 +9,7 @@ from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
 from linkedin_follower.platforms import LINKEDIN, Platform
+from linkedin_follower.run_debug import debug
 
 logger = logging.getLogger(__name__)
 DEFAULT_ENGINES = ("yahoo", "brave", "duckduckgo")
@@ -17,6 +18,7 @@ DEFAULT_ENGINES = ("yahoo", "brave", "duckduckgo")
 class SearchScraper:
     def __init__(self, engines: Sequence[str] = DEFAULT_ENGINES):
         self.engines = tuple(engines)
+        self.last_provider = None
         if not self.engines:
             raise ValueError("Provide at least one search engine.")
         self.engine = DDGS(timeout=10)
@@ -96,6 +98,7 @@ class SearchScraper:
         self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
         max_results: int = 5,
     ):
+        self.last_provider = None
         return next(self.iter_profile_batches(query, stop_check, platform=platform, max_results=max_results), [])
 
     def iter_profile_batches(
@@ -110,15 +113,20 @@ class SearchScraper:
         for attempt, backend in enumerate(backends):
             if stop_check():
                 return
+            provider = "Brave API" if backend == "brave" and self.brave_api_key else backend
+            started = time.monotonic()
             try:
                 if backend == "brave" and self.brave_api_key:
                     results = self._brave_api_results(query, max_results, stop_check)
                 else:
                     results = self.engine.text(query, max_results=max_results, backend=backend)
                 profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
+                debug("Search · %s · %d profiles · %.2fs", provider, len(profiles), time.monotonic() - started)
                 if profiles:
+                    self.last_provider = provider
                     yield profiles
             except DDGSException as exc:
+                debug("Search · %s · %s · %.2fs", provider, type(exc).__name__, time.monotonic() - started)
                 if type(exc) is DDGSException and exc.args == ("No results found.",):
                     continue
                 if backend == "brave" and self.brave_api_key:

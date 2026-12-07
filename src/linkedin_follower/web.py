@@ -103,7 +103,9 @@ def dashboard(default_platform):
         <section class="wide receipt"><h2>Profile receipt</h2>
         <div class="table"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div><footer id="summary">Total · 0 people · 0 done</footer></section>
-        <section class="wide"><h2>Event log</h2><ol id="log"></ol></section></div></main>
+        <section class="wide"><div class="heading"><h2>Event log</h2>
+        <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
+        <ol id="log"></ol></section></div></main>
         <script src="/dashboard.js" defer></script>""")
 
 
@@ -356,9 +358,10 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         changed = asyncio.Event()
         changed.set()
         current.listeners.add(changed)
+        verbose = False
 
         async def send():
-            cursor, last_run, last_frame = 0, None, None
+            cursor, verbose_cursor, last_run, last_frame = 0, 0, None, None
             while True:
                 await changed.wait()
                 changed.clear()
@@ -366,6 +369,10 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 for event in current.store.events(run_id, cursor):
                     await socket.send_json(event)
                     cursor = event["id"]
+                if verbose:
+                    for event in current.store.verbose(run_id, verbose_cursor):
+                        await socket.send_json(event)
+                        verbose_cursor = event["id"]
                 active = active_for(current, owner)
                 if last_run != (run, active):
                     last_run = (run, active)
@@ -376,10 +383,15 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                     await socket.send_json(frame if frame else {"type": "frame_clear"})
 
         async def receive():
+            nonlocal verbose
             while True:
                 try:
                     event = await socket.receive_json()
                 except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "verbose":
+                    verbose = event.get("enabled") is True
+                    changed.set()
                     continue
                 live = current.live
                 if not isinstance(event, dict) or current.run_id != run_id or live is None:
