@@ -8,8 +8,9 @@ import math
 import os
 import secrets
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from threading import Event
 from urllib.parse import parse_qs
 
 import uvicorn
@@ -32,6 +33,23 @@ COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 MAX_DISCOVERY_BODY = 32 * 1024
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class DiscoveryJob:
+    id: str
+    stop: Event = field(default_factory=Event)
+    state: str = "searching"
+    searched: int = 0
+    matches: list = field(default_factory=list)
+    run: dict | None = None
+    error: str | None = None
+
+    def view(self):
+        return {"id": self.id, "state": self.state, "searched": self.searched,
+                "profiles": [asdict(profile) for profile in self.matches],
+                "run": self.run, "error": self.error}
 
 
 class DiscoveryRequest(BaseModel):
@@ -73,7 +91,7 @@ def dashboard(default_platform):
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
         <div class="layout"><section><h2>Setup</h2>
         <label for="source">Input</label><select id="source">
-        <option value="workbook">Workbook</option><option value="company">Company search · LinkedIn</option></select>
+        <option value="workbook">Workbook</option><option value="company">People search · LinkedIn</option></select>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Organization column <input name="organization_column" value="Organization" required></label>
@@ -87,7 +105,8 @@ def dashboard(default_platform):
         <label>Limit <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
         </form>
         <div class="actions register-keys"><button id="validate" form="setup">Validate</button>
-        <button id="discover" form="company-search" hidden>Discover</button>
+        <button id="discover" form="company-search" hidden>Find people</button>
+        <button id="cancel-search" type="button" hidden>Cancel search</button>
         <button type="button" id="start" disabled>Start</button>
         <button type="button" id="stop" disabled>Stop</button></div>
         <p id="notice" role="status"></p>
@@ -117,9 +136,15 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     async def lifespan(app):
         app.state.manager = RunManager(state_dir, execute)
         app.state.discovery_lock = asyncio.Lock()
+        app.state.discovery_jobs = {}
+        app.state.discovery_task = None
         try:
             yield
         finally:
+            if app.state.discovery_task is not None:
+                for job in app.state.discovery_jobs.values():
+                    job.stop.set()
+                await app.state.discovery_task
             await app.state.manager.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -262,9 +287,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             if not saved:
                 path.unlink(missing_ok=True)
 
-    @app.post("/api/discover", status_code=201)
-    async def discover_company(request: Request):
-        current = manager(request)
+    async def company_query(request):
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > MAX_DISCOVERY_BODY:
@@ -275,9 +298,19 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         except ValidationError as exc:
             raise HTTPException(422, "Enter valid company search fields.") from exc
         try:
-            query = CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
+            return CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    def save_discovery(current, query, owner, matches):
+        options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
+        return run_view(current, run, owner)
+
+    @app.post("/api/discover", status_code=201)
+    async def discover_company(request: Request):
+        current = manager(request)
+        query = await company_query(request)
         lock = app.state.discovery_lock
         if lock.locked():
             raise HTTPException(409, "A company search is already running.")
@@ -288,10 +321,62 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 raise HTTPException(502, str(exc)) from exc
         if not matches:
             raise HTTPException(404, "No matching LinkedIn profiles found.")
-        options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        return save_discovery(current, query, owner_of(request), matches)
+
+    @app.post("/api/discovery-jobs", status_code=202)
+    async def start_discovery(request: Request):
+        current = manager(request)
+        query = await company_query(request)
+        lock = app.state.discovery_lock
+        if lock.locked():
+            raise HTTPException(409, "A people search is already running.")
+        await lock.acquire()
         owner = owner_of(request)
-        run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
-        return run_view(current, run, owner)
+        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id())
+        loop = asyncio.get_running_loop()
+
+        def progress(searched, matches):
+            if job.state == "searching" and not job.stop.is_set():
+                job.searched, job.matches = searched, matches
+
+        async def find():
+            try:
+                matches = await discover(query, stop_check=job.stop.is_set,
+                                         progress=lambda *args: loop.call_soon_threadsafe(progress, *args))
+                if not job.stop.is_set():
+                    job.matches = matches
+                    job.run = save_discovery(current, query, owner, matches) if matches else None
+                    job.state = "ready" if matches else "empty"
+            except Exception as exc:
+                logger.warning("People search failed (%s).", type(exc).__name__)
+                if not job.stop.is_set():
+                    job.error = str(exc) if isinstance(exc, HatzProfileMatchError) else "People search failed. Try again."
+                    job.state = "failed"
+            finally:
+                lock.release()
+
+        app.state.discovery_task = asyncio.create_task(find())
+        return job.view()
+
+    def discovery_for(request, job_id):
+        manager(request)
+        job = app.state.discovery_jobs.get(owner_of(request))
+        if job is None or job.id != job_id:
+            raise HTTPException(404, "People search not found.")
+        return job
+
+    @app.get("/api/discovery-jobs/{job_id}")
+    async def discovery_progress(request: Request, job_id: str):
+        return discovery_for(request, job_id).view()
+
+    @app.post("/api/discovery-jobs/{job_id}/cancel")
+    async def cancel_discovery(request: Request, job_id: str):
+        job = discovery_for(request, job_id)
+        if job.state == "searching":
+            job.stop.set()
+            job.state = "cancelled"
+            job.matches = []
+        return job.view()
 
     @app.post("/api/runs/{run_id}/start", status_code=202)
     async def start(request: Request, run_id: str):

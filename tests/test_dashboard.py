@@ -44,3 +44,29 @@ class TestDashboard(TestCase):
             });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_dashboard_discovery_running_status(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener() {}, setAttribute() {}, getContext() {},
+                elements: {}, value: id === 'source' ? 'company' : '',
+            };
+            const context = vm.createContext({document: {getElementById: get}});
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            vm.runInContext("discovery = {id: 'job', state: 'searching', searched: 4, profiles: []}; pending = true; render();", context);
+            assert.equal(get('run-state').textContent, 'Searching…');
+            assert.equal(get('run-count').textContent, '4 searched · 0 found');
+            assert.equal(get('discover').disabled, true);
+            assert.equal(get('start').disabled, true);
+            assert.equal(get('cancel-search').hidden, false);
+            assert.equal(get('cancel-search').disabled, false);
+            vm.runInContext("discovery.state = 'empty'; pending = false; render();", context);
+            assert.equal(get('run-state').textContent, 'No matches');
+            assert.equal(get('discover').disabled, false);
+            assert.equal(get('cancel-search').hidden, true);
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

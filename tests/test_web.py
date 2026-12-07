@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import sqlite3
+from time import monotonic, sleep
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -425,6 +426,57 @@ class TestWeb(TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn("Hatz", response.json()["detail"])
         self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
+
+    def test_people_search_job_streams_progress_then_cancels_without_creating_a_run(self):
+        match = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+
+        async def discover(query, *, stop_check, progress):
+            progress(2, [match])
+            while not stop_check():
+                await asyncio.sleep(0.01)
+            return [match]
+
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discovery-jobs", json={"company": "Acme", "roles": ["recruiter"]})
+            self.assertEqual(response.status_code, 202)
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            try:
+                job = self.wait_for_discovery(client, route, lambda job: job["searched"] == 2)
+                self.assertEqual(job["state"], "searching")
+                self.assertEqual(job["profiles"][0]["name"], "Todd")
+            finally:
+                self.assertEqual(client.post(f"{route}/cancel").json()["state"], "cancelled")
+            self.assertEqual(client.get("/api/runs").json()["runs"], [])
+
+    def wait_for_discovery(self, client, route, done):
+        deadline = monotonic() + 1
+        while monotonic() < deadline:
+            job = client.get(route).json()
+            if done(job):
+                return job
+            sleep(0.01)
+        self.fail(f"People search job did not reach expected state: {job}")
+
+    def test_people_search_job_saves_a_ready_run_or_reports_empty_and_error(self):
+        match = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+        for result, expected in (([match], "ready"), ([], "empty"), (ValueError("internal data"), "failed")):
+            with self.subTest(expected=expected):
+                discover = AsyncMock(return_value=result) if isinstance(result, list) else AsyncMock(side_effect=result)
+                with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+                    client.post("/login", data={"password": "test-only"})
+                    response = client.post("/api/discovery-jobs", json={"company": "Acme", "roles": ["recruiter"]})
+                    route = f"/api/discovery-jobs/{response.json()['id']}"
+                    job = self.wait_for_discovery(client, route, lambda job: job["state"] != "searching")
+                    self.assertEqual(job["state"], expected)
+                    if expected == "ready":
+                        self.assertEqual(job["run"]["state"], "ready")
+                        self.assertEqual(job["run"]["people"], 1)
+                        self.assertEqual(client.get("/api/runs").json()["runs"][0]["id"], job["run"]["id"])
+                    else:
+                        self.assertIsNone(job["run"])
+                        if expected == "failed":
+                            self.assertEqual(job["error"], "People search failed. Try again.")
 
     def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
         todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")

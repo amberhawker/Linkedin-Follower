@@ -38,25 +38,37 @@ class DiscoveredProfile:
     url: str
 
 
-def discover_profiles(search, hatz, options: CompanySearch) -> list[DiscoveredProfile]:
+def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, progress=None) -> list[DiscoveredProfile]:
     matches = {}
+    searched = 0
+    stopped = stop_check or (lambda: False)
     for role in options.roles:
+        if stopped():
+            break
         terms = (options.company, role, options.location)
         query = 'site:linkedin.com/in ' + ' '.join(
             '"' + term.replace('"', ' ') + '"' for term in terms if term
         )
-        batches = search.iter_profile_batches(query, platform=LINKEDIN, max_results=MAX_LIMIT)
+        kwargs = {"stop_check": stop_check} if stop_check is not None else {}
+        batches = search.iter_profile_batches(query, platform=LINKEDIN, max_results=MAX_LIMIT, **kwargs)
         candidates = chain.from_iterable(batches)
         for candidate in candidates:
+            if stopped():
+                return list(matches.values())
             url = LINKEDIN.profile_url(candidate.get("href") or "")
             if not url or url in matches:
                 continue
             match = hatz.verify_company_profile(candidate, options.company, role, options.location)
+            if stopped():
+                return list(matches.values())
+            searched += 1
             if match:
                 name, title = match
                 matches[url] = DiscoveredProfile(name, options.company, title, url)
-                if len(matches) == options.limit:
-                    return list(matches.values())
+            if progress is not None:
+                progress(searched, list(matches.values()))
+            if len(matches) == options.limit:
+                return list(matches.values())
     return list(matches.values())
 
 

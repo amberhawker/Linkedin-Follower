@@ -296,10 +296,10 @@ def hatz_adapter():
     )
 
 
-async def real_discovery(options):
+async def real_discovery(options, **kwargs):
     adapter = hatz_adapter()
     try:
-        return await asyncio.to_thread(discover_profiles, SearchScraper(), adapter, options)
+        return await asyncio.to_thread(discover_profiles, SearchScraper(), adapter, options, **kwargs)
     finally:
         await adapter.aclose()
 

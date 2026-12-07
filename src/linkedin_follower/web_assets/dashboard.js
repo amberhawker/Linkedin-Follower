@@ -11,6 +11,7 @@ const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
 let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
+let discovery = null;
 
 async function api(path, options) {
     const response = await fetch(path, options);
@@ -31,9 +32,17 @@ function pretty(value) {
 
 function render() {
     const isCompany = source.value === 'company';
+    const finding = discovery?.state === 'searching';
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
     byId('validate').disabled = byId('discover').disabled = pending;
+    byId('discover').textContent = finding ? 'Searching…' : 'Find people';
+    byId('cancel-search').hidden = !finding;
+    byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
+    source.disabled = history.disabled = finding;
+    for (const input of Object.values(companySearch.elements)) {
+        if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
+    }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
     byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
@@ -43,10 +52,19 @@ function render() {
         ? `Total · ${run.people} people · ${run.completed} done` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
         : 'Total · 0 people · 0 done';
+    if (discovery && isCompany) {
+        const count = `${discovery.searched} searched · ${discovery.profiles.length} found`;
+        byId('run-state').textContent = ({searching: 'Searching…', empty: 'No matches',
+            failed: 'Search failed', cancelled: 'Search cancelled'})[discovery.state] ?? 'Ready';
+        byId('run-platform').textContent = 'linkedin';
+        byId('run-count').textContent = count;
+        byId('summary').textContent = `Total · ${count}`;
+    }
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
     const queued = run?.state === 'queued';
+    byId('stop').hidden = finding;
     byId('stop').textContent = queued ? 'Cancel queue' : 'Stop';
     byId('stop').disabled = pending || (!queued && (active === null || run?.id !== active || run.state !== 'running'));
     byId('export').hidden = !run || run.owned === false || run.state === 'ready' || queued;
@@ -58,7 +76,8 @@ function render() {
     byId('recheck').disabled = !login;
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
-    byId('placeholder').textContent = run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
+    byId('placeholder').textContent = finding ? 'Chrome opens after Start' :
+        run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
     byId('verbose').disabled = !run || run.owned === false;
     byId('verbose').setAttribute('aria-pressed', String(verboseRuns.has(run?.id)));
 }
@@ -78,7 +97,7 @@ function appendLog(message, verbose = false) {
 function updateProfile(event, profile) {
     const { name, organization } = event.person;
     const label = pretty(event.status);
-    const key = run.options.company_search ? event.url : JSON.stringify([name, organization, event.platform]);
+    const key = profile || run?.options.company_search ? event.url : JSON.stringify([name, organization, event.platform]);
     let row = profiles.get(key);
     if (!row) {
         row = byId('profiles').insertRow();
@@ -97,7 +116,7 @@ function updateProfile(event, profile) {
         profiles.set(key, row);
     }
     row.cells[3].textContent = label;
-    appendLog(`${pretty(event.platform)} · ${name} · ${label}`);
+    if (run) appendLog(`${pretty(event.platform)} · ${name} · ${label}`);
 }
 
 function clearFrame() {
@@ -238,6 +257,11 @@ async function action(operation) {
 }
 
 function inputChanged() {
+    if (discovery && discovery.state !== 'searching') {
+        discovery = null;
+        select(null);
+        byId('notice').textContent = '';
+    }
     dirty = true;
     render();
 }
@@ -283,24 +307,69 @@ setup.addEventListener('submit', event => {
 });
 companySearch.addEventListener('submit', event => {
     event.preventDefault();
+    if (pending) return;
+    const fields = new FormData(companySearch);
+    const options = {
+        company: fields.get('company'),
+        roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
+        location: fields.get('location'),
+        limit: Number(fields.get('limit')),
+    };
+    discovery = {state: 'searching', searched: 0, profiles: []};
+    select(null);
+    history.value = '';
     action(async () => {
-        const fields = new FormData(companySearch);
-        const options = {
-            company: fields.get('company'),
-            roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
-            location: fields.get('location'),
-            limit: Number(fields.get('limit')),
-        };
-        const ready = await api('/api/discover', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(options),
-        });
-        const item = await listRuns(ready.id);
-        source.value = 'company';
-        dirty = false;
-        select(item);
-        byId('notice').textContent = `${ready.people} match(es) ready.`;
+        try {
+            showDiscovery(await api('/api/discovery-jobs', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(options),
+            }));
+            while (discovery.state === 'searching') {
+                await new Promise(resolve => setTimeout(resolve, 350));
+                const before = discovery;
+                if (before.state !== 'searching' || before.cancelling) continue;
+                const next = await api(`/api/discovery-jobs/${before.id}`);
+                if (discovery === before && !before.cancelling) showDiscovery(next);
+            }
+            if (discovery.state === 'ready') {
+                const item = await listRuns(discovery.run.id);
+                discovery = null;
+                dirty = false;
+                select(item);
+            }
+        } catch (error) {
+            if (discovery) showDiscovery({...discovery, state: 'failed'});
+            throw error;
+        }
     });
 });
+
+function showDiscovery(job) {
+    discovery = job;
+    if (job.state === 'cancelled') {
+        profiles.clear();
+        byId('profiles').replaceChildren();
+    }
+    for (const profile of job.profiles) {
+        if (!profiles.has(profile.url)) {
+            updateProfile({person: profile, url: profile.url, platform: 'linkedin', status: 'matched'}, profile);
+        }
+    }
+    if (job.error) byId('notice').textContent = job.error;
+    render();
+}
+
+byId('cancel-search').onclick = async () => {
+    if (discovery?.state !== 'searching' || !discovery.id || discovery.cancelling) return;
+    discovery.cancelling = true;
+    render();
+    try {
+        showDiscovery(await api(`/api/discovery-jobs/${discovery.id}/cancel`, {method: 'POST'}));
+    } catch (error) {
+        discovery.cancelling = false;
+        byId('notice').textContent = error.message;
+        render();
+    }
+};
 byId('start').onclick = () => action(async () => {
     const id = run.id;
     const started = await api(`/api/runs/${id}/start`, {method: 'POST'});
@@ -333,6 +402,7 @@ function restoreSettings(item) {
     }
 }
 history.onchange = () => action(async () => {
+    discovery = null;
     const item = await listRuns(history.value);
     if (item?.id !== run?.id) restoreSettings(item);
     select(item);
