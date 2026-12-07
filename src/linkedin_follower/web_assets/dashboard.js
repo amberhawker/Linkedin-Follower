@@ -307,6 +307,10 @@ async function copyLocal(text) {
 source.addEventListener('change', inputChanged);
 setup.addEventListener('input', inputChanged);
 companySearch.addEventListener('input', inputChanged);
+setup.addEventListener('invalid', event => {
+    const disclosure = event.target.closest('details');
+    if (disclosure) disclosure.open = true;
+}, true);
 setup.addEventListener('submit', event => {
     event.preventDefault();
     action(async () => {
