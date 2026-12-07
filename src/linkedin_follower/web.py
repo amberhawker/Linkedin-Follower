@@ -108,7 +108,7 @@ def dashboard(default_platform):
 
 
 def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, discover=real_discovery,
-               access=None, admins=(), users=None):
+               access=None, admins=()):
     token = secrets.token_urlsafe(32)
 
     @asynccontextmanager
@@ -116,11 +116,6 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         app.state.manager = RunManager(state_dir, execute)
         app.state.discovery_lock = asyncio.Lock()
         try:
-            if access is not None:
-                first_admin = admins[0] if admins else None
-                legacy_owner = users.migrate(first_admin) if users is not None else first_admin
-                if legacy_owner:
-                    app.state.manager.store.assign_legacy(legacy_owner)
             yield
         finally:
             await app.state.manager.close()
@@ -513,7 +508,7 @@ def serve(argv):
         parser.error(str(exc))
     app = create_app(state_dir, password=password,
                      execute=real_runner(state_dir, args.chrome_path, args.profile_dir, users=users),
-                     default_platform=default_platform, access=access, admins=admins, users=users)
+                     default_platform=default_platform, access=access, admins=admins)
     trusted_proxies = args.trusted_proxies.strip()
     uvicorn.run(app, host=args.host or "127.0.0.1", port=args.port, proxy_headers=bool(trusted_proxies),
                 forwarded_allow_ips=trusted_proxies, access_log=False, ws_max_size=8192)

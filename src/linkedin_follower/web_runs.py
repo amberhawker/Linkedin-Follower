@@ -17,7 +17,7 @@ from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.state import RunState
-from linkedin_follower.web_storage import move_legacy, owner_key
+from linkedin_follower.web_storage import owner_key
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -67,13 +67,6 @@ class RunStore:
         with self.db:
             if "owner" not in {column["name"] for column in self.db.execute("PRAGMA table_info(runs)")}:
                 self.db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
-
-    def assign_legacy(self, owner):
-        for row in self.db.execute("SELECT id FROM runs WHERE owner IS NULL"):
-            run_id = row["id"]
-            move_legacy(self.upload_path(run_id), self.upload_path(run_id, owner))
-        with self.db:
-            self.db.execute("UPDATE runs SET owner = ? WHERE owner IS NULL", (owner,))
 
     def new(self, run_id, options, people, *, discovered=(), owner=None):
         with self.db:

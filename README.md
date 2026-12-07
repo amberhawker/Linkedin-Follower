@@ -72,7 +72,7 @@ Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, the
 
 I create a self-hosted Access app for the dashboard hostname, allow only the people who need it, and set `CF_ACCESS_TEAM_DOMAIN` to the Access team hostname and `CF_ACCESS_AUD` to the **Application Audience (AUD)** from that app. Access mode uses the signed Access login instead of `WEB_PASSWORD`; leaving both Access settings blank keeps the single-user dashboard.
 
-I put my admin emails in `WEB_ADMIN_EMAILS`, comma-separated. Before enabling Access on an existing install, I stop Follower and back up both volumes: the first listed admin inherits the old runs, uploads, state, and Chrome profile. Each person signs into their own LinkedIn or Instagram through the live view; admins can see run progress and stop runs, but can't open someone else's Chrome or download their results.
+I put my admin emails in `WEB_ADMIN_EMAILS`, comma-separated. Everyone starts with their own empty history and Chrome profile, and signs into LinkedIn or Instagram through the live view. Admins can see run progress and stop runs, but can't open someone else's Chrome or download their results.
 
 One run holds Chrome at a time, including while it waits for sign-in. Other starts join a queue; I can see my position and cancel while I wait. Queued runs are marked interrupted if the server restarts.
 

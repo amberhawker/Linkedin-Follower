@@ -1,9 +1,7 @@
 import asyncio
 import io
 import json
-import sqlite3
 import time
-from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -19,7 +17,7 @@ from linkedin_follower.Enrich import RunResult
 from linkedin_follower.state import RunState
 from linkedin_follower.web import create_app, serve
 from linkedin_follower.web_access import JWKS_REFRESH_INTERVAL, CloudflareAccess
-from linkedin_follower.web_runs import RunOptions, real_runner
+from linkedin_follower.web_runs import real_runner
 from linkedin_follower.web_storage import UserStorage
 
 ISSUER = "https://test.cloudflareaccess.com"
@@ -55,9 +53,8 @@ class TestWebAccess(TestCase):
         assertion = jwt.encode(payload, key or self.key, algorithm="RS256", headers={"kid": kid})
         return {**ORIGIN, "Cf-Access-Jwt-Assertion": assertion}
 
-    def app(self, *, execute=None, users=None, admins=(ADMIN,)):
-        return create_app(self.directory, password="", access=self.access, admins=admins, users=users,
-                          execute=execute)
+    def app(self, *, execute=None, admins=(ADMIN,)):
+        return create_app(self.directory, password="", access=self.access, admins=admins, execute=execute)
 
     def test_assertion_is_required_for_all_http_routes(self):
         with TestClient(self.app()) as client:
@@ -202,84 +199,30 @@ class TestWebAccess(TestCase):
             post(last, "stop", todd)
         self.assertEqual(executions, [running, next_run, last])
 
-    def test_legacy_data_migrates_to_first_admin_with_existing_docker_profile(self):
-        state = self.directory
-        with TemporaryDirectory() as directory:
-            profile = Path(directory)
-            (profile / "Default").mkdir()
-            (profile / "Default" / "Preferences").write_text("original profile", encoding="utf-8")
-            legacy = RunState(state, profile_dir=profile)
-            legacy.remember(URL, "Todd", "Acme")
-            legacy.mark_completed(URL, "Todd")
-            uploads = state / "web" / "uploads"
-            uploads.mkdir(parents=True)
-            (uploads / "legacy.xlsx").write_bytes(b"original workbook")
-            with sqlite3.connect(state / "web" / "runs.sqlite3") as db:
-                db.execute("""CREATE TABLE runs (id TEXT PRIMARY KEY, options TEXT NOT NULL, people INTEGER NOT NULL,
-                    state TEXT NOT NULL DEFAULT 'ready', completed INTEGER NOT NULL DEFAULT 0,
-                    stopped_platforms TEXT NOT NULL DEFAULT '[]', created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-                options = RunOptions("linkedin", "Organization", [], "Data Confidence")
-                db.execute("INSERT INTO runs (id, options, people) VALUES (?, ?, 1)", ("legacy", json.dumps(asdict(options))))
-
-            users = UserStorage(state, profile)
-            with TestClient(self.app(users=users, admins=(TODD, AMBER))) as client:
-                todd_runs = client.get("/api/runs", headers=self.headers()).json()["runs"]
-                self.assertEqual((todd_runs[0]["id"], todd_runs[0]["owner"], todd_runs[0]["owned"]), ("legacy", TODD, True))
-                self.assertEqual(client.app.state.manager.store.upload_path("legacy", TODD).read_bytes(),
-                                 b"original workbook")
-                self.assertFalse((uploads / "legacy.xlsx").exists())
-            with TestClient(self.app(users=users, admins=(AMBER, TODD))) as client:
-                self.assertEqual(client.get("/api/runs/legacy/results.csv", headers=self.headers(AMBER)).status_code, 404)
-            todd_state, todd_profile = users.paths(TODD)
-            amber_state, amber_profile = users.paths(AMBER)
-            migrated = RunState(todd_state, profile_dir=todd_profile)
-            migrated.load()
-            self.assertEqual(migrated.completed, {URL})
-            self.assertEqual(migrated.lookup("Todd", "Acme"), URL)
-            self.assertEqual((todd_profile / "Default" / "Preferences").read_text(encoding="utf-8"), "original profile")
-            self.assertFalse(amber_profile.exists())
-            self.assertFalse(amber_state.exists())
-
-    def test_recreated_cli_state_is_not_migrated_on_dashboard_restart(self):
-        cli = RunState(self.directory)
-        cli.remember(URL, "Todd", "Original Org")
-        users = UserStorage(self.directory, None)
-        with TestClient(self.app(users=users, admins=(TODD,))):
-            pass
-        cli = RunState(self.directory)
-        cli.remember(URL, "Todd", "New CLI Org")
-        with TestClient(self.app(users=UserStorage(self.directory, None), admins=(AMBER, TODD))) as client:
-            self.assertEqual(client.get("/api/runs", headers=self.headers()).status_code, 200)
-        migrated = RunState(users.paths(TODD)[0])
-        migrated.load()
-        self.assertEqual(migrated.lookup("Todd", "Original Org"), URL)
-        cli.load()
-        self.assertEqual(cli.lookup("Todd", "New CLI Org"), URL)
-
-    def test_external_default_profile_symlink_keeps_login_and_completion_after_restart(self):
-        for explicit in (False, True):
-            with self.subTest(explicit=explicit), TemporaryDirectory() as directory:
-                root = Path(directory) / "data"
-                root.mkdir()
-                external = root.parent / "profile"
-                external.mkdir()
-                (external / "Preferences").write_text("original profile", encoding="utf-8")
-                alias = root / "chrome_profile"
-                alias.symlink_to("../profile", target_is_directory=True)
-                profile_setting = alias if explicit else None
-                legacy = RunState(root, profile_dir=profile_setting)
-                legacy.mark_completed(URL, "Todd")
-
-                for first_admin in (TODD, AMBER):
-                    users = UserStorage(root, profile_setting)
-                    self.assertEqual(users.migrate(first_admin), TODD)
-                    todd_state, todd_profile = users.paths(TODD)
-                    todd = RunState(todd_state, profile_dir=todd_profile)
-                    todd.load()
-                    self.assertEqual(todd.completed, {URL})
-                    self.assertEqual((todd.profile_dir / "Preferences").read_text(encoding="utf-8"), "original profile")
-                    amber_state, amber_profile = users.paths(AMBER)
-                    self.assertFalse(RunState(amber_state, profile_dir=amber_profile).profile_dir.exists())
+    def test_access_starts_fresh_without_claiming_password_mode_data(self):
+        legacy = RunState(self.directory)
+        legacy.mark_completed(URL, "Todd")
+        legacy.profile_dir.mkdir()
+        preferences = legacy.profile_dir / "Preferences"
+        preferences.write_text("single-user profile", encoding="utf-8")
+        password_app = create_app(self.directory, password="", execute=None)
+        with TestClient(password_app, base_url="http://localhost") as client:
+            run_id = self.upload(client, {"Origin": "http://localhost"})
+            workbook = client.app.state.manager.store.upload_path(run_id)
+        with TestClient(self.app(admins=(TODD,))) as client:
+            self.assertEqual(client.get("/api/runs", headers=self.headers()).json()["runs"], [])
+            self.assertEqual(client.get(f"/api/runs/{run_id}/results.csv", headers=self.headers()).status_code, 404)
+        state, profile = UserStorage(self.directory, None).paths(TODD)
+        user = RunState(state, profile_dir=profile)
+        user.load()
+        self.assertEqual(user.completed, set())
+        self.assertFalse(user.profile_dir.exists())
+        self.assertEqual(preferences.read_text(encoding="utf-8"), "single-user profile")
+        self.assertEqual(workbook.read_bytes(), b"private workbook")
+        legacy.load()
+        self.assertEqual(legacy.completed, {URL})
+        with TestClient(password_app, base_url="http://localhost") as client:
+            self.assertEqual(client.get("/api/runs").json()["runs"][0]["id"], run_id)
 
     def test_real_runner_selects_each_owners_profile_and_completion_state(self):
         users = UserStorage(self.directory, None)
@@ -287,7 +230,7 @@ class TestWebAccess(TestCase):
         runner = Mock(run_parallel=AsyncMock(return_value=RunResult()))
         with patch("linkedin_follower.web_runs.hatz_adapter", return_value=Mock(aclose=AsyncMock())), patch(
             "linkedin_follower.web_runs.Enrichinator", return_value=runner
-        ) as worker, TestClient(self.app(execute=execute, users=users)) as client:
+        ) as worker, TestClient(self.app(execute=execute)) as client:
             for email in (TODD, AMBER):
                 headers = self.headers(email)
                 run_id = self.upload(client, headers)
