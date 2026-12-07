@@ -1,6 +1,6 @@
 import csv
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 
 from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError
@@ -119,7 +119,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     searched = rejected = 0
     skips = {}
     unchecked = set()
-    found = 0
+    people = {}
     platforms = search_platforms(options.platform)
     stopped = stop_check or (lambda: False)
 
@@ -158,21 +158,31 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 name, title = match
                 profile = DiscoveredProfile(name, options.company, title, url, platform.key)
                 matches[key] = profile
-                found += 1
+                people[profile.person_key] = {platform.key: key}
             if progress is not None:
                 progress(searched, list(matches.values()), rejected)
             if match and options.platform == ALL_PLATFORMS:
                 for target in platforms:
                     if stopped():
                         return list(matches.values())
-                    if target.key == platform.key:
+                    group = people[profile.person_key]
+                    if target.key in group:
                         continue
                     related = cross_platform_match(search, verify, target, profile, role, stopped)
                     if related:
-                        matches.setdefault((related.platform, related.url), related)
+                        related_key = (related.platform, related.url)
+                        existing = matches.get(related_key)
+                        if existing is None:
+                            matches[related_key] = related
+                            group[related.platform] = related_key
+                        elif group.keys().isdisjoint(people[existing.person_key]):
+                            for member in group.values():
+                                matches[member] = replace(matches[member], seed_key=existing.person_key)
+                            people[existing.person_key].update(people.pop(profile.person_key))
+                            profile = matches[key]
                     if progress is not None:
                         progress(searched, list(matches.values()), rejected)
-            if found >= options.limit:
+            if len(people) >= options.limit:
                 break
         else:
             continue

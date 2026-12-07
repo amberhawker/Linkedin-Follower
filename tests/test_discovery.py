@@ -407,3 +407,26 @@ class TestDiscovery(TestCase):
         self.assertEqual([profile.url for profile in discover_profiles(search, hatz, options)],
                          [TODD, instagram, other_todd])
         self.assertNotIn(AMBER, [call.args[0]["href"] for call in hatz.verify_company_profile.call_args_list])
+
+    def test_reverse_link_frees_a_people_slot_for_the_next_person(self):
+        instagram = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+
+        def batches(query, stop_check=None, *, platform, max_results=5):
+            if max_results == 50:
+                urls = [TODD, AMBER] if platform is LINKEDIN else [instagram]
+            elif platform is LINKEDIN:
+                urls = [TODD]
+            else:
+                urls = []
+            return [[{"href": url} for url in urls]] if urls else []
+
+        search.iter_profile_batches.side_effect = batches
+        hatz.verify_company_profile.side_effect = lambda candidate, *args, **kwargs: (
+            "Amber" if candidate["href"] == AMBER else "Todd", "Recruiter"
+        )
+        options = CompanySearch("Acme", ("Recruiter",), limit=2, platform="all")
+        profiles = discover_profiles(search, hatz, options)
+        self.assertEqual([profile.url for profile in profiles], [TODD, instagram, AMBER])
+        self.assertEqual(profiles[0].person_key, profiles[1].person_key)
+        self.assertNotEqual(profiles[0].person_key, profiles[2].person_key)
