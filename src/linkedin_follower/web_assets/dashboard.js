@@ -73,7 +73,7 @@ function render() {
         byId('run-count').textContent = count;
         byId('summary').textContent = `Total · ${count}`;
     }
-    byId('run-state').dataset.state = discovery && isCompany ? discovery.state : (run?.state ?? 'idle');
+    byId('run-state').setAttribute('data-state', discovery && isCompany ? discovery.state : (run?.state ?? 'idle'));
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
