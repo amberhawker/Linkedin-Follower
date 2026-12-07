@@ -5,14 +5,12 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
 from typing import Literal
 
 import pandas as pd
 
-from linkedin_follower.discovery import DiscoveredProfile
-from linkedin_follower.hatz import HatzTransientProfileMatchError
-from linkedin_follower.platforms import PLATFORMS
+from linkedin_follower.discovery import DiscoveredProfile, find_person_profile
+from linkedin_follower.platforms import PLATFORMS, search_platforms
 from linkedin_follower.run_debug import debug
 from linkedin_follower.setup import LoginRequiredError
 from linkedin_follower.state import RunState
@@ -54,12 +52,14 @@ class Enrichinator:
         skip_cols: list[str] | None = None,
         break_name: str = "Data Confidence",
         single_browser: bool = False,
+        platform_selection: str | None = None,
     ):
         self.hatz = hatz
         self.engine = engine
         self.browser = browser
         self.state = state
         self.platform = state.platform
+        self.platform_selection = platform_selection
         self.input_path = input_path.expanduser()
         self.org_name = org_name
         self.skip_cols = {"Phone"} if skip_cols is None else set(skip_cols)
@@ -75,21 +75,19 @@ class Enrichinator:
         discovered: list[DiscoveredProfile] | None,
     ) -> None:
         queued = set()
-        selected = self.platform.key
-
-        def search_stopped() -> bool:
-            return stop_event.is_set() or selected in stopped_platforms
+        selected = search_platforms(self.platform_selection or self.platform.key)
 
         async def enqueue(person: Person, state: RunState, url: str, provider: str | None = None) -> None:
             platform_key = state.platform.key
+            identity = (platform_key, url)
             if skip := stopped_platforms.get(platform_key):
                 emit(ProfileStatus(person, skip, url, platform_key, provider))
             elif url in state.completed:
                 emit(ProfileStatus(person, "already_completed", url, platform_key, provider))
-            elif url in queued:
+            elif identity in queued:
                 emit(ProfileStatus(person, "duplicate", url, platform_key, provider))
             else:
-                queued.add(url)
+                queued.add(identity)
                 emit(ProfileStatus(person, "queued", url, platform_key, provider))
                 await queue.put((person, state, url))
 
@@ -97,8 +95,9 @@ class Enrichinator:
             for profile in discovered:
                 if stop_event.is_set():
                     return
-                self.state.remember(profile.url, profile.name, profile.organization)
-                await enqueue(Person(profile.name, profile.organization), self.state, profile.url)
+                state = states[profile.platform]
+                state.remember(profile.url, profile.name, profile.organization)
+                await enqueue(Person(profile.name, profile.organization), state, profile.url)
             await queue.put(None)
             return
 
@@ -106,53 +105,41 @@ class Enrichinator:
             if stop_event.is_set():
                 return
             name, org = person.name, person.organization
-            selected_cached = False
+            if direct := next(((state, url) for state in states.values()
+                               if (url := state.platform.profile_url(name))), None):
+                state, url = direct
+                await enqueue(person, state, url)
+                continue
+            cached = set()
             for key, state in states.items():
                 if url := state.lookup(name, org):
-                    selected_cached = selected_cached or key == selected
+                    cached.add(key)
                     await enqueue(person, state, url)
-            if selected_cached or search_stopped():
-                continue
-            emit(ProfileStatus(person, "searching", platform=selected))
-            debug("Worker · %s · searching for %s (%s)", selected, name, org)
-            options = await asyncio.to_thread(
-                self.engine.search_profile, self.platform.search_query(name, org),
-                search_stopped, platform=self.platform,
-            )
-            if search_stopped():
-                continue
-            url = None
-            if options:
-                started = monotonic()
-                skipped = False
-                try:
-                    chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
-                except HatzTransientProfileMatchError as exc:
-                    debug("Hatz · skipped %s (%s) · %s", name, org, exc)
-                    chosen = None
-                    skipped = True
+            for platform in selected:
+                key = platform.key
+
+                def search_stopped() -> bool:
+                    return stop_event.is_set() or key in stopped_platforms
+
+                if key in cached or search_stopped():
+                    continue
+                emit(ProfileStatus(person, "searching", platform=key))
+                debug("Worker · %s · searching for %s (%s)", key, name, org)
+                url = await asyncio.to_thread(find_person_profile, self.engine, self.hatz, platform, name, org,
+                                              search_stopped)
                 if search_stopped():
                     continue
-                url = self.platform.profile_url(chosen) if chosen else None
-                candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
-                if url not in candidates:
-                    url = None
-                if not skipped:
-                    for candidate in options:
-                        candidate_url = self.platform.profile_url(candidate.get("href") or "")
-                        if candidate_url and candidate_url != url:
-                            debug("Hatz · rejected %s · %s · %s", name, candidate_url,
-                                  "not selected" if url else "no verified match")
-                debug("Hatz · %s · %s · %.2fs", name, url or "no verified match", monotonic() - started)
-            if url is None:
-                emit(ProfileStatus(person, "no_match", platform=selected))
-                continue
-            self.state.remember(url, name, org)
-            provider = getattr(self.engine, "last_provider", None)
-            await enqueue(person, self.state, url, provider if isinstance(provider, str) else None)
+                if url is None:
+                    emit(ProfileStatus(person, "no_match", platform=key))
+                    continue
+                state = states[key]
+                state.remember(url, name, org)
+                provider = getattr(self.engine, "last_provider", None)
+                await enqueue(person, state, url, provider if isinstance(provider, str) else None)
         await queue.put(None)
 
     async def _process(self, queue, stop_event, stopped_platforms, emit, completed) -> None:
+        selected = search_platforms(self.platform_selection or self.platform.key)
         runtimes = {}
         sessions = {}
         async with AsyncExitStack() as stack:
@@ -178,7 +165,7 @@ class Enrichinator:
                     runtime = runtimes[state.profile_key]
                     try:
                         sessions[key] = await runtime.open_platform(
-                            platform, allow_login_wait=key == self.platform.key,
+                            platform, allow_login_wait=platform in selected,
                         )
                     except LoginRequiredError as exc:
                         logger.warning("%s", exc)

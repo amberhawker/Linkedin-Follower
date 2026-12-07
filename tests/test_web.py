@@ -427,6 +427,37 @@ class TestWeb(TestCase):
         self.assertIn("Hatz", response.json()["detail"])
         self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
 
+    def test_all_platform_choices_and_discovery_csv(self):
+        profile = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL, "instagram")
+        discover = AsyncMock(return_value=[profile])
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            page = client.get("/").text
+            self.assertEqual(page.count('<option value="all">All</option>'), 2)
+            self.assertEqual(page.count('<option value="linkedin" selected>LinkedIn</option>'), 2)
+            upload = client.post("/api/runs?platform=all", content=self.workbook())
+            self.assertEqual(upload.status_code, 201)
+            self.assertEqual(upload.json()["options"]["platform"], "all")
+            fields = {"company": "Acme", "roles": ["Recruiter"], "platform": "all"}
+            self.assertEqual(client.post("/api/discover", json={**fields, "platform": "bad"}).status_code, 422)
+            response = client.post("/api/discover", json=fields)
+            self.assertEqual(response.status_code, 201)
+            run = response.json()
+            self.assertEqual(run["options"]["platform"], "all")
+            discover.assert_awaited_once_with(CompanySearch("Acme", ("Recruiter",), platform="all"))
+            csv_text = client.get(f"/api/runs/{run['id']}/results.csv").text
+            self.assertEqual(list(csv.DictReader(io.StringIO(csv_text))), [
+                {"name": "Todd", "organization": "Acme", "platform": "instagram",
+                 "status": "matched", "url": TODD_URL},
+            ])
+            job_response = client.post("/api/discovery-jobs", json=fields)
+            self.assertEqual(job_response.status_code, 202)
+            route = f"/api/discovery-jobs/{job_response.json()['id']}"
+            job = self.wait_for_discovery(client, route, lambda job: job["state"] != "searching")
+            self.assertEqual(job["state"], "ready")
+            self.assertEqual(job["platform"], "all")
+            self.assertEqual(job["profiles"][0]["platform"], "instagram")
+
     def test_transient_hatz_outage_is_an_error_in_both_discovery_endpoints(self):
         self.sign_in()
         fields = {"company": "Acme", "roles": ["recruiter"]}

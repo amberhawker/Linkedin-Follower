@@ -297,6 +297,42 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner.import_data.assert_not_called()
             runner.engine.search_profile.assert_not_called()
 
+    async def test_all_workbook_searches_and_caches_each_platform_independently(self):
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, AsyncMock(), [Person("First", "Sales")])
+            runner.platform_selection = "all"
+            runner.engine.search_profile.side_effect = [[{"href": TODD}], [{"href": INSTAGRAM_TODD}]]
+            runner.hatz.chud_ai.side_effect = [TODD, INSTAGRAM_TODD]
+            self.open_platform.side_effect = [
+                Mock(process=AsyncMock(return_value="sent_request")),
+                Mock(process=AsyncMock(return_value="already_following")),
+            ]
+            self.assertEqual(await runner.run_parallel(), RunResult((TODD, INSTAGRAM_TODD)))
+            self.assertEqual([call.kwargs["platform"] for call in runner.engine.search_profile.call_args_list],
+                             [LINKEDIN, INSTAGRAM])
+            for platform, url in ((LINKEDIN, TODD), (INSTAGRAM, INSTAGRAM_TODD)):
+                state = runner.state.for_platform(platform)
+                state.load()
+                self.assertEqual(state.lookup("First", "Sales"), url)
+                self.assertIn(url, state.completed)
+            self.assertEqual(await runner.run_parallel(), RunResult())
+            self.assertEqual(runner.engine.search_profile.call_count, 2)
+
+    async def test_workbook_url_opens_on_its_own_platform_in_single_and_all_modes(self):
+        for selection in ("linkedin", "all"):
+            with self.subTest(selection=selection), TemporaryDirectory() as directory:
+                process = AsyncMock(return_value="already_following")
+                runner = self.runner(directory, process)
+                runner.platform_selection = selection
+                path = Path(directory) / "urls.xlsx"
+                pd.DataFrame({"Organization": ["Acme"], "Profiles": [INSTAGRAM_TODD]}).to_excel(path, index=False)
+                runner.input_path = path
+                runner.import_data = lambda: Enrichinator.import_data(runner)
+                self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_TODD,)))
+                process.assert_awaited_once_with(INSTAGRAM_TODD)
+                self.open_platform.assert_awaited_once_with(INSTAGRAM, allow_login_wait=selection == "all")
+                runner.engine.search_profile.assert_not_called()
+
     async def test_single_browser_closes_a_profile_before_opening_another(self):
         with TemporaryDirectory() as directory:
             active = set()

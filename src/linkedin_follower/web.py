@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
-from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.web_access import CloudflareAccess
 from linkedin_follower.web_runs import (
@@ -41,6 +41,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class DiscoveryJob:
     id: str
+    platform: str = LINKEDIN.key
     stop: Event = field(default_factory=Event)
     state: str = "searching"
     searched: int = 0
@@ -59,7 +60,7 @@ class DiscoveryJob:
             buffer.append({"id": self.log_count, "message": message[:1000], "verbose": verbose})
 
     def view(self):
-        return {"id": self.id, "state": self.state, "searched": self.searched,
+        return {"id": self.id, "platform": self.platform, "state": self.state, "searched": self.searched,
                 "rejected": self.rejected, "log": sorted((*self.log, *self.verbose), key=lambda line: line["id"]),
                 "profiles": [asdict(profile) for profile in self.matches],
                 "run": self.run, "error": self.error}
@@ -70,6 +71,7 @@ class DiscoveryRequest(BaseModel):
     roles: list[str] = Field(max_length=10)
     location: str = Field(default="", max_length=150)
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    platform: str = LINKEDIN.key
 
 
 def same_origin(connection):
@@ -98,13 +100,13 @@ def login_page(failed=False):
 
 def dashboard(default_platform):
     platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
-                        f'{platform.name}</option>' for key, platform in PLATFORMS.items())
+                        f'{PLATFORMS[key].name if key in PLATFORMS else "All"}</option>' for key in platform_choices())
     return page("Dashboard", f"""<main><header class="lcd">
         <h1>Follower</h1><div class="readout" role="status"><span id="run-code">Run —</span>
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
         <div class="layout"><section><h2>Setup</h2>
         <label for="source">Input</label><select id="source">
-        <option value="workbook">Workbook</option><option value="company">People search · LinkedIn</option></select>
+        <option value="workbook">Workbook</option><option value="company">People search</option></select>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Organization column <input name="organization_column" value="Organization" required></label>
@@ -112,6 +114,7 @@ def dashboard(default_platform):
         <label>Stop at column <input name="stop_column" value="Data Confidence"></label>
         </form>
         <form id="company-search" hidden>
+        <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Company <input name="company" maxlength="150" required></label>
         <label>Roles (comma-separated) <input name="roles" maxlength="1500" required></label>
         <label>Location (optional) <input name="location" maxlength="150"></label>
@@ -272,7 +275,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         skip_columns: str = "Phone", stop_column: str = "Data Confidence",
     ):
         current = manager(request)
-        if platform not in PLATFORMS or not organization_column.strip():
+        if platform not in platform_choices() or not organization_column.strip():
             raise HTTPException(422, "Choose a supported platform and an organization column.")
         options = RunOptions(platform, organization_column, [col.strip() for col in skip_columns.split(",") if col.strip()],
                              stop_column)
@@ -311,12 +314,12 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         except ValidationError as exc:
             raise HTTPException(422, "Enter valid company search fields.") from exc
         try:
-            return CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
+            return CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit, fields.platform)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
     def save_discovery(current, query, owner, matches):
-        options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        options = RunOptions(query.platform, "Organization", ["Phone"], "Data Confidence", asdict(query))
         run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
         return run_view(current, run, owner)
 
@@ -333,7 +336,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             except HatzProfileMatchError as exc:
                 raise HTTPException(502, str(exc)) from exc
         if not matches:
-            raise HTTPException(404, "No matching LinkedIn profiles found.")
+            platform = PLATFORMS.get(query.platform)
+            label = f"{platform.name} " if platform else ""
+            raise HTTPException(404, f"No matching {label}profiles found.")
         return save_discovery(current, query, owner_of(request), matches)
 
     @app.post("/api/discovery-jobs", status_code=202)
@@ -345,7 +350,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             raise HTTPException(409, "A people search is already running.")
         await lock.acquire()
         owner = owner_of(request)
-        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id())
+        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id(), platform=query.platform)
         loop = asyncio.get_running_loop()
 
         def progress(searched, matches, rejected=0):
@@ -432,7 +437,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         for event in current.store.events(run_id):
             if company_search and event["type"] == "discovered":
                 profile = event["profile"]
-                identity = (profile["name"], profile["organization"], LINKEDIN.key)
+                identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
                 results[(identity, profile["url"])] = ("matched", profile["url"])
             elif event["type"] == "status":
                 person = event["person"]
@@ -616,8 +621,8 @@ def serve(argv):
     if not os.getenv("HATZ_API_KEY", "").strip():
         parser.error("Set HATZ_API_KEY in .env or the environment before running.")
     default_platform = os.getenv("FOLLOWER_PLATFORM", LINKEDIN.key).strip().lower()
-    if default_platform not in PLATFORMS:
-        parser.error(f"Choose a supported FOLLOWER_PLATFORM: {', '.join(PLATFORMS)}.")
+    if default_platform not in platform_choices():
+        parser.error(f"Choose a supported FOLLOWER_PLATFORM: {', '.join(platform_choices())}.")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     state_dir = args.state_dir.expanduser()
     admins = tuple(email.strip().casefold() for email in os.getenv("WEB_ADMIN_EMAILS", "").split(",") if email.strip())

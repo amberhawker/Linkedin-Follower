@@ -3,6 +3,7 @@ import os
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,7 +12,7 @@ from requests import ConnectionError, HTTPError, ReadTimeout, Response
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
-from linkedin_follower.platforms import LINKEDIN
+from linkedin_follower.platforms import INSTAGRAM, LINKEDIN, PLATFORMS
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.search_scraper import SearchScraper
 
@@ -320,7 +321,46 @@ class TestDiscovery(TestCase):
             self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
             self.assertIn("People search incomplete: Hatz", logs.output[0])
 
-    def test_rejects_workbook_input_and_instagram(self):
-        for extra in (["--input", "data.xlsx"], ["--platform", "instagram"]):
-            with self.subTest(extra=extra), self.assertRaises(SystemExit):
-                parse_args(["--company", "Acme", "--role", "recruiter", *extra])
+    def test_cli_company_selection_and_mutually_exclusive_workbook_input(self):
+        for platform in ("linkedin", "instagram", "all"):
+            with self.subTest(platform=platform):
+                args = parse_args(["--company", "Acme", "--role", "recruiter", "--platform", platform])
+                self.assertEqual(args.company_search.platform, platform)
+        with self.assertRaises(SystemExit):
+            parse_args(["--company", "Acme", "--role", "recruiter", "--input", "data.xlsx"])
+
+    def test_company_search_on_instagram_uses_only_the_instagram_adapter(self):
+        url = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.return_value = [[{"href": url}]]
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        options = CompanySearch("Acme", ("Recruiter",), platform="instagram")
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", url, "instagram"),
+        ])
+        search.iter_profile_batches.assert_called_once_with(
+            'site:instagram.com "Acme" "Recruiter"', platform=INSTAGRAM, max_results=50,
+        )
+        hatz.verify_company_profile.assert_called_once_with({"href": url}, "Acme", "Recruiter", "",
+                                                          platform=INSTAGRAM)
+
+    def test_company_search_all_checks_every_registered_platform_for_the_matched_person(self):
+        instagram = "https://www.instagram.com/todd/"
+        extra = "https://example.test/todd/"
+        adapter = SimpleNamespace(key="extra", name="Extra", discovery_site="example.test",
+                                  search_query=lambda name, organization: f"example {name} {organization}",
+                                  profile_url=lambda url: extra if url == extra else None)
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.return_value = [[{"href": TODD}]]
+        search.search_profile.side_effect = [[{"href": instagram}], [{"href": extra}]]
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        hatz.chud_ai.side_effect = [instagram, extra]
+        with patch.dict(PLATFORMS, {"extra": adapter}):
+            options = CompanySearch("Acme", ("Recruiter",), limit=1, platform="all")
+            self.assertEqual(discover_profiles(search, hatz, options), [
+                DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", instagram, "instagram"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", extra, "extra"),
+            ])
+        self.assertEqual([call.kwargs["platform"] for call in search.search_profile.call_args_list],
+                         [INSTAGRAM, adapter])

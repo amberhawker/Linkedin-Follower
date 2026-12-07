@@ -53,7 +53,10 @@ function render() {
     }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
-    byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
+    byId('run-count').textContent = run
+        ? (run.options.platform === 'all' && !run.options.company_search
+            ? `${run.completed} profiles done` : `${run.completed}/${run.people} done`)
+        : '0 done';
     byId('run-state').textContent = run?.state === 'queued' ? `Queue #${run.queue_position}` :
         run ? pretty(run.state) : 'Idle';
     byId('summary').textContent = run
@@ -64,7 +67,7 @@ function render() {
         const count = `${discovery.searched} searched · ${discovery.profiles.length} found`;
         byId('run-state').textContent = ({searching: 'Searching…', empty: 'No matches',
             failed: 'Search failed', cancelled: 'Search cancelled'})[discovery.state] ?? 'Ready';
-        byId('run-platform').textContent = 'linkedin';
+        byId('run-platform').textContent = discovery.platform ?? 'linkedin';
         byId('run-count').textContent = count;
         byId('summary').textContent = `Total · ${count}` +
             (discovery.rejected == null ? '' : ` · ${discovery.rejected} rejected`);
@@ -106,7 +109,8 @@ function appendLog(message, verbose = false) {
 function updateProfile(event, profile) {
     const { name, organization } = event.person;
     const label = pretty(event.status);
-    const key = profile || run?.options.company_search ? event.url : JSON.stringify([name, organization, event.platform]);
+    const key = profile || run?.options.company_search
+        ? JSON.stringify([event.platform, event.url]) : JSON.stringify([name, organization, event.platform]);
     let row = profiles.get(key);
     if (!row) {
         row = byId('profiles').insertRow();
@@ -205,7 +209,7 @@ function select(item) {
         case 'status': updateProfile(event); break;
         case 'discovered': {
             const profile = event.profile;
-            updateProfile({person: profile, url: profile.url, platform: 'linkedin', status: 'matched'}, profile);
+            updateProfile({person: profile, url: profile.url, platform: profile.platform ?? 'linkedin', status: 'matched'}, profile);
             break;
         }
         case 'log': appendLog(event.message); break;
@@ -331,9 +335,10 @@ companySearch.addEventListener('submit', event => {
         roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
         location: fields.get('location'),
         limit: Number(fields.get('limit')),
+        platform: fields.get('platform') || 'linkedin',
     };
     discoveryVerbose = false;
-    discovery = {state: 'searching', searched: 0, rejected: 0, profiles: []};
+    discovery = {state: 'searching', platform: options.platform, searched: 0, rejected: 0, profiles: []};
     select(null);
     history.value = '';
     action(async () => {
@@ -355,7 +360,9 @@ companySearch.addEventListener('submit', event => {
                 dirty = false;
                 select(item);
             } else if (discovery.state === 'empty') {
-                byId('notice').textContent = 'No matching LinkedIn profiles found.';
+                const platform = companySearch.elements.platform?.selectedOptions?.[0]?.textContent;
+                const label = options.platform === 'all' ? '' : `${platform ?? 'LinkedIn'} `;
+                byId('notice').textContent = `No matching ${label}profiles found.`;
             } else if (discovery.state === 'cancelled') {
                 byId('notice').textContent = 'Search cancelled.';
             }
@@ -383,8 +390,9 @@ function showDiscovery(job) {
         byId('profiles').replaceChildren();
     }
     for (const profile of job.profiles) {
-        if (!profiles.has(profile.url)) {
-            updateProfile({person: profile, url: profile.url, platform: 'linkedin', status: 'matched'}, profile);
+        const platform = profile.platform ?? 'linkedin';
+        if (!profiles.has(JSON.stringify([platform, profile.url]))) {
+            updateProfile({person: profile, url: profile.url, platform, status: 'matched'}, profile);
         }
     }
     if (job.error) byId('notice').textContent = job.error;
@@ -427,6 +435,7 @@ function restoreSettings(item) {
             setup.elements.stop_column.value = stop_column;
         }
         source.value = company_search ? 'company' : 'workbook';
+        if (company_search) companySearch.elements.platform.value = platform;
         companySearch.elements.company.value = company_search?.company ?? '';
         companySearch.elements.roles.value = company_search?.roles.join(', ') ?? '';
         companySearch.elements.location.value = company_search?.location ?? '';

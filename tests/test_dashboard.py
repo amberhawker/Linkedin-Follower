@@ -23,10 +23,10 @@ class TestDashboard(TestCase):
             };
             const fields = names => Object.fromEntries(names.split(' ').map(name => [name, {value: ''}]));
             const setup = get('setup').elements = fields('platform organization_column skip_columns stop_column');
-            const company = get('company-search').elements = fields('company roles location limit');
+            const company = get('company-search').elements = fields('platform company roles location limit');
             setup.platform.value = 'instagram';
             get('source').value = 'workbook';
-            const options = {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+            const options = {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                 stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter']}};
             const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 1, stopped_platforms: []};
             vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
@@ -37,6 +37,7 @@ class TestDashboard(TestCase):
             setImmediate(() => {
                 assert.equal(get('source').value, 'company');
                 assert.equal(company.company.value, 'Acme');
+                assert.equal(company.platform.value, 'all');
                 get('source').value = 'workbook';
                 get('source').change();
                 assert.equal(get('setup').hidden, false);
@@ -67,6 +68,8 @@ class TestDashboard(TestCase):
             const sends = [];
             const connections = [];
             let discoveryResponse;
+            let searchPlatform = 'linkedin';
+            const submittedPlatforms = [];
             const context = vm.createContext({
                 document: {getElementById: get}, Option: class {}, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
@@ -74,9 +77,12 @@ class TestDashboard(TestCase):
                     constructor() { connections.push(this); }
                     close() { this.closed = true; }
                 },
-                FormData: class { get(key) { return {company: 'Acme', roles: 'Recruiter', limit: '2'}[key]; } },
-                fetch: async path => {
+                FormData: class {
+                    get(key) { return {company: 'Acme', roles: 'Recruiter', limit: '2', platform: searchPlatform}[key]; }
+                },
+                fetch: async (path, request) => {
                     sends.push(path);
+                    if (path === '/api/discovery-jobs') submittedPlatforms.push(JSON.parse(request.body).platform);
                     return {ok: true, json: async () => path === '/api/runs'
                         ? {active: previous.state === 'running' ? previous.id : null, runs: [previous]}
                         : discoveryResponse};
@@ -109,6 +115,12 @@ class TestDashboard(TestCase):
                     assert.equal(get('notice').textContent, notice);
                     assert.equal(connections.at(-1).closed, undefined);
                 }
+                searchPlatform = 'all';
+                discoveryResponse = {id: 'job', state: 'empty', searched: 2, profiles: [], platform: 'all'};
+                submit();
+                await tick();
+                assert.equal(submittedPlatforms.at(-1), 'all');
+                assert.equal(get('notice').textContent, 'No matching profiles found.');
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
