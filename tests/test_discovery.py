@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+from ddgs.results import TextResult
 from requests import HTTPError
 
 from linkedin_follower.cli import main, parse_args
@@ -167,6 +168,37 @@ class TestDiscovery(TestCase):
         self.assertEqual([call.args[1] for call in engines.call_args_list], ["brave", "duckduckgo", "google"])
         self.assertEqual([call.args[0] for call in search._wait.call_args_list[1:]], [20])
         hatz.verify_company_profile.assert_not_called()
+
+    def test_company_search_uses_brave_api_after_yahoo_has_no_profiles(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper()
+        search._wait = Mock(return_value=False)
+        yahoo = Mock(provider="bing")
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Amber", "Software Engineer")
+        options = CompanySearch("Acme", ("Software",), limit=1)
+        query = 'site:linkedin.com/in "Acme" "Software"'
+        payload = {"web": {"results": [{"url": AMBER}]}}
+
+        for yahoo_rows in ([], [TextResult(href="https://example.test/", title="Acme", body="Software")]):
+            with self.subTest(yahoo_rows=yahoo_rows):
+                yahoo.search.return_value = yahoo_rows
+                hatz.reset_mock()
+                search._wait.reset_mock()
+                with patch.object(search.engine, "_get_engines", return_value=[yahoo]) as engines, patch(
+                    "linkedin_follower.search_scraper.requests.get",
+                    return_value=Mock(status_code=200, json=Mock(return_value=payload)),
+                ) as request:
+                    self.assertEqual(discover_profiles(search, hatz, options), [
+                        DiscoveredProfile("Amber", "Acme", "Software Engineer", AMBER),
+                    ])
+                engines.assert_called_once_with("text", "yahoo")
+                search._wait.assert_called_once()
+                request.assert_called_once()
+                self.assertEqual(request.call_args.kwargs["params"]["q"], query)
+                hatz.verify_company_profile.assert_called_once_with(
+                    {"href": AMBER, "title": "", "body": ""}, "Acme", "Software", "",
+                )
 
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
