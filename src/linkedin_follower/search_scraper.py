@@ -24,7 +24,7 @@ class SearchScraper:
 
     def _backends(self):
         for backend in self.engines:
-            group = [name.strip() for name in backend.split(",")]
+            group = [name for item in backend.split(",") if (name := item.strip())]
             if self.brave_api_key and "brave" in group:
                 public = []
                 for name in group:

@@ -84,6 +84,17 @@ class TestDiscovery(TestCase):
         request.assert_called_once()
         search.engine.text.assert_called_once_with("Acme", max_results=5, backend="duckduckgo")
 
+    def test_brave_api_does_not_send_empty_group_entries_to_ddgs(self):
+        args = parse_args(["--engines", "brave,"])
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(args.engines)
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        with patch("linkedin_follower.search_scraper.requests.get",
+                   return_value=Mock(status_code=200, json=Mock(return_value={"web": {"results": []}}))):
+            self.assertEqual(search.search_profile("Acme"), [])
+        search.engine.text.assert_not_called()
+
     def test_brave_api_follows_more_results_flag_on_short_pages(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(["brave"])
