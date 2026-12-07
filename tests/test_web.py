@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
 from linkedin_follower.live_chrome import LiveChrome, Screencast
+from linkedin_follower.setup import BrowserStartupError
 from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
@@ -156,6 +157,17 @@ class TestLiveChrome(IsolatedAsyncioTestCase):
 
 
 class TestRunManager(IsolatedAsyncioTestCase):
+    async def test_chrome_startup_error_marks_run_failed_with_readable_log(self):
+        directory = self.enterContext(TemporaryDirectory())
+        manager = RunManager(Path(directory), AsyncMock(side_effect=BrowserStartupError("Chrome timed out twice.")))
+        self.addAsyncCleanup(manager.close)
+        options = RunOptions("linkedin", "Organization", ["Phone"], "Data Confidence")
+        manager.start(manager.store.new("chrome", options, 1))
+        with self.assertLogs("linkedin_follower.web_runs", "ERROR"):
+            await manager.task
+        self.assertEqual(manager.store.get("chrome")["state"], "failed")
+        self.assertEqual(manager.store.events("chrome")[0]["message"], "Chrome timed out twice.")
+
     async def test_sqlite_errors_do_not_reserve_the_active_run_slot(self):
         async def finish(*args):
             return RunResult()

@@ -18,7 +18,7 @@ from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
 from linkedin_follower.search_scraper import SearchScraper
-from linkedin_follower.setup import LoginRequiredError, ensure_login
+from linkedin_follower.setup import BrowserStartupError, LoginRequiredError, chrome_session, ensure_login, remove_stale_lock
 from linkedin_follower.state import RunState
 
 TODD = "https://www.linkedin.com/in/todd/"
@@ -26,6 +26,66 @@ AMBER = "https://www.linkedin.com/in/amber/"
 INSTAGRAM_TODD = "https://www.instagram.com/todd/"
 FEED_URL = LINKEDIN.login_url
 profile_url = LINKEDIN.profile_url
+
+
+class TestChromeStartup(IsolatedAsyncioTestCase):
+    async def test_timeout_cleans_up_before_retry_and_reuses_the_profile(self):
+        profile = Path(self.enterContext(TemporaryDirectory()))
+        browser = SimpleNamespace(close=AsyncMock())
+        stagehand = SimpleNamespace(close=AsyncMock())
+        calls = Mock()
+        calls.spawn = AsyncMock(side_effect=["first", "second"])
+        calls.ready = AsyncMock(side_effect=[TimeoutError, None])
+        calls.close = AsyncMock()
+        with patch.dict(os.environ, {"CHROME_START_TIMEOUT": "181"}), \
+             patch("linkedin_follower.setup.timeouts.STAGEHAND_INIT_TIMEOUT_MS", 60000), \
+             patch("linkedin_follower.setup._find_chrome_path", return_value="chrome"), \
+             patch("linkedin_follower.setup.asyncio.create_subprocess_exec", calls.spawn), \
+             patch("linkedin_follower.setup._wait_for_chrome", calls.ready), \
+             patch("linkedin_follower.setup._close_chrome_process", calls.close), \
+             patch("linkedin_follower.setup.remove_stale_lock", calls.unlock), \
+             patch("linkedin_follower.setup.local_browser.connect", AsyncMock(return_value=browser)), \
+             patch("linkedin_follower.setup.Stagehand.create", AsyncMock(return_value=stagehand)):
+            with self.assertLogs("linkedin_follower.setup", level="INFO") as logs:
+                async with chrome_session(profile) as initialized:
+                    self.assertEqual(initialized, (browser, stagehand))
+                    self.assertEqual([call[0] for call in calls.mock_calls], [
+                        "spawn", "ready", "close", "unlock", "spawn", "ready",
+                    ])
+                    self.assertIn(f"--user-data-dir={profile}", calls.spawn.call_args.args)
+                    self.assertIn("--no-first-run", calls.spawn.call_args.args)
+        self.assertEqual(calls.close.await_count, 2)
+        browser.close.assert_awaited_once()
+        stagehand.close.assert_awaited_once()
+        self.assertTrue(any("Stagehand ready" in line for line in logs.output))
+
+    async def test_two_timeouts_report_the_startup_phase(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        with patch("linkedin_follower.setup.timeouts.STAGEHAND_INIT_TIMEOUT_MS", 60000), \
+             patch("linkedin_follower.setup._find_chrome_path", return_value="chrome"), \
+             patch("linkedin_follower.setup.asyncio.create_subprocess_exec", AsyncMock()), \
+             patch("linkedin_follower.setup._wait_for_chrome", AsyncMock(side_effect=TimeoutError)), \
+             patch("linkedin_follower.setup._close_chrome_process", AsyncMock()) as close:
+            with self.assertRaisesRegex(BrowserStartupError, "CDP connection after two attempts"):
+                async with chrome_session(path):
+                    self.fail("The browser should not be yielded")
+        self.assertEqual(close.await_count, 2)
+
+    def test_stale_lock_cleanup_only_removes_dead_local_pid(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        lock = path / "SingletonLock"
+        lock.symlink_to("local-42")
+        with patch("linkedin_follower.setup.sys.platform", "linux"), \
+             patch("linkedin_follower.setup.socket.gethostname", return_value="local"), \
+             patch("linkedin_follower.setup.os.kill") as check:
+            remove_stale_lock(path)
+            self.assertTrue(lock.is_symlink())
+            check.side_effect = ProcessLookupError
+            remove_stale_lock(path)
+            self.assertFalse(lock.is_symlink())
+            lock.symlink_to("other-42")
+            remove_stale_lock(path)
+            self.assertTrue(lock.is_symlink())
 
 
 class TestProfiles(TestCase):

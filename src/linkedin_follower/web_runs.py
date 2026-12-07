@@ -16,6 +16,7 @@ from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.search_scraper import SearchScraper
+from linkedin_follower.setup import BrowserStartupError
 from linkedin_follower.state import RunState
 from linkedin_follower.web_storage import owner_key
 
@@ -220,6 +221,10 @@ class RunManager:
             state = "interrupted"
             completed = None
             raise
+        except BrowserStartupError as exc:
+            completed = None
+            logger.error("%s", exc)
+            publish({"type": "log", "message": str(exc)})
         except Exception as exc:
             completed = None
             logger.error("Web run failed (%s).", type(exc).__name__)
