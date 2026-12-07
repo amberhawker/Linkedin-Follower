@@ -10,12 +10,32 @@ from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.platforms import LINKEDIN
+from linkedin_follower.search_scraper import SearchScraper
 
 TODD = "https://www.linkedin.com/in/todd/"
 AMBER = "https://www.linkedin.com/in/amber/"
 
 
 class TestDiscovery(TestCase):
+    def test_search_continues_after_an_engine_returns_only_unverified_profiles(self):
+        search = SearchScraper(["brave", "duckduckgo", "google"])
+        search._wait = Mock(return_value=False)
+        search.engine = Mock()
+        search.engine.text.side_effect = [[{"href": TODD}], [{"href": AMBER}]]
+        hatz = Mock()
+        hatz.verify_company_profile.side_effect = [None, ("Amber", "Recruiter")]
+        options = CompanySearch("Acme", ("recruiter",), limit=1)
+
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER),
+        ])
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["brave", "duckduckgo"])
+        search.engine.text.reset_mock(side_effect=True)
+        search.engine.text.side_effect = [[{"href": TODD}]]
+        self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
+        search.engine.text.assert_called_once()
+
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         hatz._profile_match = Mock(side_effect=['null', '{"name":"Todd"}', '{"name":"Amber","role":"Recruiter"}'])
@@ -27,13 +47,13 @@ class TestDiscovery(TestCase):
 
     def test_verifies_deduplicates_and_caps_matches(self):
         search = Mock()
-        search.search_profile.return_value = [
+        search.iter_profile_batches.return_value = [[
             {"href": "https://example.com/"},
             {"href": TODD},
             {"href": TODD + "?trk=duplicate"},
             {"href": "https://linkedin.com/in/todd-namesake/"},
             {"href": AMBER},
-        ]
+        ]]
         hatz = Mock()
         hatz.verify_company_profile.side_effect = [("Todd", "Recruiter"), None, ("Amber", "Talent Partner")]
         options = CompanySearch("Acme", ("recruiter", "talent partner"), "Toronto", 2)
@@ -41,9 +61,9 @@ class TestDiscovery(TestCase):
             DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
             DiscoveredProfile("Amber", "Acme", "Talent Partner", AMBER),
         ])
-        search.search_profile.assert_called_once()
-        self.assertEqual(search.search_profile.call_args.args[0], 'site:linkedin.com/in "Acme" "recruiter" "Toronto"')
-        self.assertIs(search.search_profile.call_args.kwargs["platform"], LINKEDIN)
+        search.iter_profile_batches.assert_called_once()
+        self.assertEqual(search.iter_profile_batches.call_args.args[0], 'site:linkedin.com/in "Acme" "recruiter" "Toronto"')
+        self.assertIs(search.iter_profile_batches.call_args.kwargs["platform"], LINKEDIN)
         self.assertEqual(hatz.verify_company_profile.call_count, 3)
 
     def test_dry_run_exports_without_constructing_browser(self):

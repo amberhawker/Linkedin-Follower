@@ -1,5 +1,6 @@
 import csv
 from dataclasses import dataclass
+from itertools import chain
 
 from linkedin_follower.platforms import LINKEDIN
 
@@ -44,7 +45,8 @@ def discover_profiles(search, hatz, options: CompanySearch) -> list[DiscoveredPr
         query = 'site:linkedin.com/in ' + ' '.join(
             '"' + term.replace('"', ' ') + '"' for term in terms if term
         )
-        candidates = search.search_profile(query, platform=LINKEDIN, max_results=MAX_LIMIT)
+        batches = search.iter_profile_batches(query, platform=LINKEDIN, max_results=MAX_LIMIT)
+        candidates = chain.from_iterable(batches)
         for candidate in candidates:
             url = LINKEDIN.profile_url(candidate.get("href") or "")
             if not url or url in matches:
