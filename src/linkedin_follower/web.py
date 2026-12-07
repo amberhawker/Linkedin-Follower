@@ -127,10 +127,7 @@ def dashboard(default_platform):
         <button class="primary" id="discover" form="company-search" hidden>Find people</button>
         <button id="cancel-search" type="button" hidden>Cancel search</button>
         </div><p id="notice" role="status"></p>
-        <div class="run-controls"><p class="hint">Review profiles below before starting.</p>
-        <div class="actions run-actions"><button class="primary" type="button" id="start" disabled>Start run</button>
-        <button type="button" id="stop" disabled>Stop</button></div>
-        </div><div class="history-field">
+        <div class="history-field">
         <label>Run history <select id="history"><option value="">No run</option></select></label>
         <a id="export" hidden>Export CSV</a></div></section>
         <section class="display" aria-labelledby="chrome-heading"><div class="heading"><h2 id="chrome-heading"><span class="section-index" aria-hidden="true">02</span>Live Chrome</h2><span id="mode">View only</span></div>
@@ -144,7 +141,9 @@ def dashboard(default_platform):
         <div class="table" role="region" aria-label="Profiles table" tabindex="0"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div>
         <p class="empty-state" id="profiles-empty">Validate a workbook or find people to see profiles here.</p>
-        <footer id="summary">Total · 0 people · 0 done</footer></section>
+        <div class="run-controls"><footer id="summary">Total · 0 people · 0 done</footer>
+        <div class="actions run-actions"><button class="primary" type="button" id="start" disabled>Start run</button>
+        <button type="button" id="stop" disabled>Stop</button></div></div></section>
         <section class="wide log-panel" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading"><span class="section-index" aria-hidden="true">04</span>Event log</h2>
         <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
         <p class="empty-state" id="log-empty">Run activity will appear here.</p><ol id="log"></ol></section></div></main>
