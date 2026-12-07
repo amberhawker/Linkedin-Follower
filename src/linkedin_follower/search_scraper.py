@@ -51,6 +51,8 @@ class SearchScraper:
                 if profiles:
                     yield profiles
             except DDGSException as exc:
+                if type(exc) is DDGSException and exc.args == ("No results found.",):
+                    continue
                 logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)
                 if attempt + 1 < len(self.engines) and self._wait(min(10 * 2**attempt, 30), stop_check):
                     return

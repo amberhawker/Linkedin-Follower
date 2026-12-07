@@ -38,6 +38,22 @@ class TestDiscovery(TestCase):
         self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
         search.engine.text.assert_called_once()
 
+    def test_empty_backend_skips_backoff_but_transient_failure_still_backs_off(self):
+        search = SearchScraper(["brave", "duckduckgo", "google"])
+        search._wait = Mock(return_value=False)
+        empty = Mock(provider="empty")
+        empty.search.return_value = []
+        timeout = Mock(provider="timeout")
+        timeout.search.side_effect = TimeoutError("timed out")
+        hatz = Mock()
+        options = CompanySearch("Acme", ("recruiter",))
+
+        with patch.object(search.engine, "_get_engines", side_effect=[[empty], [timeout], [empty]]) as engines:
+            self.assertEqual(discover_profiles(search, hatz, options), [])
+        self.assertEqual([call.args[1] for call in engines.call_args_list], ["brave", "duckduckgo", "google"])
+        self.assertEqual([call.args[0] for call in search._wait.call_args_list[1:]], [20])
+        hatz.verify_company_profile.assert_not_called()
+
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         hatz._profile_match = Mock(side_effect=['null', '{"name":"Todd"}', '{"name":"Amber","role":"Recruiter"}'])
