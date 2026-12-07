@@ -40,6 +40,26 @@ class SearchScraper:
             else:
                 yield backend
 
+    def _brave_api_page(self, query: str, count: int, offset: int):
+        try:
+            response = requests.get(
+                "https://api.search.brave.com/res/v1/web/search",
+                params={"q": query, "count": count, "offset": offset, "result_filter": "web"},
+                headers={"X-Subscription-Token": self.brave_api_key}, timeout=10, allow_redirects=False,
+            )
+            if response.status_code != 200:
+                raise DDGSException(f"Brave Search API returned HTTP {response.status_code}.")
+            data = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise DDGSException("Brave Search API request failed.") from exc
+        web = data.get("web", {}) if isinstance(data, dict) else None
+        rows = web.get("results", []) if isinstance(web, dict) else None
+        if not isinstance(rows, list):
+            raise DDGSException("Brave Search API returned an invalid response.")
+        query_info = data.get("query")
+        more = query_info.get("more_results_available") if isinstance(query_info, dict) else None
+        return rows, more
+
     def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool]):
         if max_results <= 0:
             return []
@@ -49,26 +69,16 @@ class SearchScraper:
             if stop_check():
                 break
             try:
-                response = requests.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    params={"q": query, "count": count, "offset": offset, "result_filter": "web"},
-                    headers={"X-Subscription-Token": self.brave_api_key}, timeout=10, allow_redirects=False,
-                )
-                if response.status_code != 200:
-                    raise DDGSException(f"Brave Search API returned HTTP {response.status_code}.")
-                data = response.json()
-            except (requests.RequestException, ValueError) as exc:
-                raise DDGSException("Brave Search API request failed.") from exc
-            web = data.get("web", {}) if isinstance(data, dict) else None
-            rows = web.get("results", []) if isinstance(web, dict) else None
-            if not isinstance(rows, list):
-                raise DDGSException("Brave Search API returned an invalid response.")
+                rows, more = self._brave_api_page(query, count, offset)
+            except DDGSException as exc:
+                if not results:
+                    raise
+                logger.warning("%s Keeping results from earlier pages.", exc)
+                break
             for row in rows:
                 if isinstance(row, dict) and (url := row.get("url")) and isinstance(url, str):
                     results.setdefault(url, {"href": url, "title": row.get("title", ""),
                                              "body": row.get("description", "")})
-            query_info = data.get("query")
-            more = query_info.get("more_results_available") if isinstance(query_info, dict) else None
             if len(results) >= max_results or more is False or (more is not True and len(rows) < count):
                 break
         return list(results.values())[:max_results]

@@ -120,6 +120,19 @@ class TestDiscovery(TestCase):
                          [f"https://linkedin.com/in/profile-{index}/" for index in range(50)])
         self.assertEqual([call.kwargs["params"]["offset"] for call in request.call_args_list], [0, 1, 2, 3])
 
+    def test_brave_api_keeps_earlier_results_when_a_later_page_fails(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["brave", "duckduckgo"])
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
+        pages = [Mock(status_code=200, json=Mock(return_value=payload)), Mock(status_code=429)]
+        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages), \
+             self.assertLogs("linkedin_follower.search_scraper", "WARNING") as logs:
+            self.assertEqual([row["href"] for row in search.search_profile("Acme")], [TODD])
+        self.assertIn("HTTP 429", logs.output[0])
+        search.engine.text.assert_not_called()
+
     def test_search_continues_after_an_engine_returns_only_unverified_profiles(self):
         search = SearchScraper(["brave", "duckduckgo", "google"])
         search._wait = Mock(return_value=False)
