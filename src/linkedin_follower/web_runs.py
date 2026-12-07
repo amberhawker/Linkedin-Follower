@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sqlite3
+from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -16,6 +17,7 @@ from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.state import RunState
+from linkedin_follower.web_storage import move_legacy, owner_key
 
 logger = logging.getLogger(__name__)
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -54,19 +56,29 @@ class RunStore:
                 id TEXT PRIMARY KEY, options TEXT NOT NULL, people INTEGER NOT NULL,
                 state TEXT NOT NULL DEFAULT 'ready', completed INTEGER NOT NULL DEFAULT 0,
                 stopped_platforms TEXT NOT NULL DEFAULT '[]',
-                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, owner TEXT
             );
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
-            UPDATE runs SET state = 'interrupted' WHERE state IN ('running', 'stopping');
+            UPDATE runs SET state = 'interrupted' WHERE state IN ('running', 'stopping', 'queued');
         """)
-
-    def new(self, run_id, options, people, *, discovered=()):
         with self.db:
-            self.db.execute("INSERT INTO runs (id, options, people) VALUES (?, ?, ?)",
-                            (run_id, json.dumps(asdict(options)), people))
+            if "owner" not in {column["name"] for column in self.db.execute("PRAGMA table_info(runs)")}:
+                self.db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
+
+    def assign_legacy(self, owner):
+        for row in self.db.execute("SELECT id FROM runs WHERE owner IS NULL"):
+            run_id = row["id"]
+            move_legacy(self.upload_path(run_id), self.upload_path(run_id, owner))
+        with self.db:
+            self.db.execute("UPDATE runs SET owner = ? WHERE owner IS NULL", (owner,))
+
+    def new(self, run_id, options, people, *, discovered=(), owner=None):
+        with self.db:
+            self.db.execute("INSERT INTO runs (id, options, people, owner) VALUES (?, ?, ?, ?)",
+                            (run_id, json.dumps(asdict(options)), people, owner))
             self.db.executemany("INSERT INTO events (run_id, data) VALUES (?, ?)", (
                 (run_id, json.dumps({"type": "discovered", "profile": asdict(profile)}))
                 for profile in discovered
@@ -84,8 +96,12 @@ class RunStore:
             value[key] = json.loads(value[key])
         return value
 
-    def history(self):
-        return [self.decode(row) for row in self.db.execute("SELECT * FROM runs ORDER BY rowid DESC")]
+    def history(self, owner=None, *, admin=False):
+        if admin:
+            rows = self.db.execute("SELECT * FROM runs WHERE owner IS NOT NULL ORDER BY rowid DESC")
+        else:
+            rows = self.db.execute("SELECT * FROM runs WHERE owner IS ? ORDER BY rowid DESC", (owner,))
+        return [self.decode(row) for row in rows]
 
     def update(self, run_id, state, completed=None, stopped_platforms=()):
         with self.db:
@@ -103,8 +119,9 @@ class RunStore:
             "SELECT id, data FROM events WHERE run_id=? AND id>? ORDER BY id", (run_id, after),
         )]
 
-    def upload_path(self, run_id):
-        return self.uploads / f"{run_id}.xlsx"
+    def upload_path(self, run_id, owner=None):
+        directory = self.uploads if owner is None else self.uploads / owner_key(owner)
+        return directory / f"{run_id}.xlsx"
 
 
 class RunManager:
@@ -117,16 +134,51 @@ class RunManager:
         self.listeners = set()
         self.frame = None
         self.live = None
+        self.queue = deque()
+        self.closing = False
+        self.queue_retry = None
 
     def changed(self):
         for listener in self.listeners:
             listener.set()
 
-    def start(self, run):
+    def start(self, run, *, allow_queue=False):
+        if allow_queue and (self.run_id is not None or self.queue):
+            self.store.update(run["id"], "queued")
+            self.queue.append(run)
+            self.start_next()
+            self.changed()
+            return
+        self.launch(run)
+
+    def launch(self, run):
         self.store.update(run["id"], "running")
         self.run_id = run["id"]
         self.stop_event = asyncio.Event()
         self.task = asyncio.create_task(self.run(run))
+        self.changed()
+
+    def start_next(self):
+        if self.closing or self.run_id is not None or not self.queue:
+            return
+        if self.queue_retry is not None:
+            self.queue_retry.cancel()
+            self.queue_retry = None
+        try:
+            self.launch(self.queue[0])
+        except sqlite3.Error:
+            logger.error("Could not start the next queued run.")
+            self.queue_retry = asyncio.get_running_loop().call_later(1, self.start_next)
+        else:
+            self.queue.popleft()
+
+    def queue_position(self, run_id):
+        return next((position for position, run in enumerate(self.queue, 1) if run["id"] == run_id), None)
+
+    def cancel_queued(self, run_id):
+        self.store.update(run_id, "cancelled")
+        self.queue = deque(run for run in self.queue if run["id"] != run_id)
+        self.start_next()
         self.changed()
 
     def stop(self):
@@ -152,8 +204,9 @@ class RunManager:
             self.changed()
 
         def set_frame(frame):
-            self.frame = frame
-            self.changed()
+            if self.run_id == run_id:
+                self.frame = frame
+                self.changed()
 
         self.live = LiveChrome(publish, set_frame)
         try:
@@ -163,7 +216,9 @@ class RunManager:
                     DiscoveredProfile(**event["profile"]) for event in self.store.events(run_id)
                     if event["type"] == "discovered"
                 ]
-            result = await self.execute(self.store.upload_path(run_id), options, self.stop_event, on_status,
+            if run["owner"] is not None:
+                kwargs["owner"] = run["owner"]
+            result = await self.execute(self.store.upload_path(run_id, run["owner"]), options, self.stop_event, on_status,
                                         self.live, **kwargs)
             completed = len(result.completed_urls)
             stopped_platforms = result.stopped_platforms
@@ -186,11 +241,16 @@ class RunManager:
                     logger.error("Could not save the final run state.")
                 finally:
                     self.live = None
+                    self.frame = None
                     self.run_id = None
                     self.stop_event = None
+                    self.start_next()
                     self.changed()
 
     async def close(self):
+        self.closing = True
+        if self.queue_retry is not None:
+            self.queue_retry.cancel()
         if self.task and not self.task.done():
             self.stop_event.set()
             try:
@@ -216,15 +276,16 @@ async def real_discovery(options):
         await adapter.aclose()
 
 
-def real_runner(state_dir, chrome_path, profile_dir):
-    async def execute(path, options, stop_event, on_status, live, *, discovered=None):
+def real_runner(state_dir, chrome_path, profile_dir, *, users=None):
+    async def execute(path, options, stop_event, on_status, live, *, discovered=None, owner=None):
         adapter = hatz_adapter()
         try:
-            state = RunState(state_dir, PLATFORMS[options.platform], profile_dir=profile_dir)
+            root, chrome_profile = users.paths(owner) if users is not None else (state_dir, profile_dir)
+            state = RunState(root, PLATFORMS[options.platform], profile_dir=chrome_profile)
             runner = Enrichinator(
                 adapter, SearchScraper(), BrowserDriver(adapter, chrome_path=chrome_path, live_view=live),
                 state, input_path=path, org_name=options.organization_column, skip_cols=options.skip_columns,
-                break_name=options.stop_column,
+                break_name=options.stop_column, single_browser=users is not None,
             )
             return await runner.run_parallel(stop_event=stop_event, on_status=on_status, discovered=discovered)
         finally:

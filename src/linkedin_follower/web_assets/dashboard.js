@@ -8,6 +8,7 @@ const clip = byId('clip');
 const ctx = canvas.getContext('2d');
 const profiles = new Map();
 let run = null, active = null, socket = null, login = null, control = false;
+let multiUser = false;
 let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
 
 async function api(path, options) {
@@ -35,15 +36,19 @@ function render() {
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
     byId('run-count').textContent = run ? `${run.completed}/${run.people} done` : '0 done';
-    byId('run-state').textContent = run ? pretty(run.state) : 'Idle';
+    byId('run-state').textContent = run?.state === 'queued' ? `Queue #${run.queue_position}` :
+        run ? pretty(run.state) : 'Idle';
     byId('summary').textContent = run
         ? `Total · ${run.people} people · ${run.completed} done` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
         : 'Total · 0 people · 0 done';
-    byId('start').disabled = pending || dirty || active !== null || run?.state !== 'ready' ||
+    byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
+        run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
-    byId('stop').disabled = pending || active === null || run?.id !== active || run.state !== 'running';
-    byId('export').hidden = !run || run.state === 'ready';
+    const queued = run?.state === 'queued';
+    byId('stop').textContent = queued ? 'Cancel queue' : 'Stop';
+    byId('stop').disabled = pending || (!queued && (active === null || run?.id !== active || run.state !== 'running'));
+    byId('export').hidden = !run || run.owned === false || run.state === 'ready' || queued;
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
     byId('mode').textContent = control ? 'Control active' : 'View only';
     byId('control').disabled = !login || !frame;
@@ -110,13 +115,17 @@ function draw(event) {
     img.src = `data:image/jpeg;base64,${event.jpeg}`;
 }
 
-async function listRuns(selected) {
+async function listRuns(selected, refresh = false) {
+    const before = run;
     const result = await api('/api/runs');
+    if (refresh && (run !== before || pending)) return null;
     active = result.active;
+    multiUser = result.multi_user === true;
     const id = selected ?? run?.id ?? active ?? result.runs.find(item => item.state !== 'ready')?.id;
     history.replaceChildren(new Option('No run', ''));
     for (const item of result.runs) {
-        history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}`, item.id));
+        const owner = item.owned === false ? ` · ${item.owner}` : '';
+        history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}${owner}`, item.id));
     }
     history.value = id ?? '';
     return result.runs.find(item => item.id === id) ?? null;
@@ -134,7 +143,7 @@ function select(item) {
     byId('profiles').replaceChildren();
     byId('log').replaceChildren();
     render();
-    if (!item) return;
+    if (!item || item.owned === false) return;
     const url = new URL(`/ws/${item.id}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const connection = new WebSocket(url);
@@ -144,7 +153,8 @@ function select(item) {
         const event = JSON.parse(data);
         switch (event.type) {
         case 'run':
-            if (run.state !== event.run.state || active !== event.active) {
+            if (run.state !== event.run.state || active !== event.active ||
+                run.queue_position !== event.run.queue_position) {
                 listRuns(run.id).catch(() => {});
             }
             run = event.run;
@@ -273,14 +283,16 @@ byId('start').onclick = () => action(async () => {
     const started = await api(`/api/runs/${id}/start`, {method: 'POST'});
     if (run?.id === id && run.state === 'ready') {
         run = started;
-        active = id;
+        if (started.state === 'running') active = id;
     }
 });
 byId('stop').onclick = () => action(async () => {
-    run = await api(`/api/runs/${run.id}/stop`, {method: 'POST'});
+    const before = run;
+    const stopped = await api(`/api/runs/${before.id}/stop`, {method: 'POST'});
+    if (run === before) run = stopped;
 });
 function restoreSettings(item) {
-    if (item) {
+    if (item && item.owned !== false) {
         const {platform, organization_column, skip_columns, stop_column, company_search} = item.options;
         byId('workbook').value = '';
         if (!company_search) {
@@ -396,4 +408,16 @@ action(async () => {
     const item = await listRuns();
     restoreSettings(item);
     select(item);
+    if (multiUser) setInterval(async () => {
+        if (pending || run?.owned !== false) return;
+        try {
+            const updated = await listRuns(run.id, true);
+            if (updated) {
+                run = updated;
+                render();
+            }
+        } catch (error) {
+            byId('notice').textContent = error.message;
+        }
+    }, 2000);
 });

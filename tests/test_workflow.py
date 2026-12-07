@@ -218,6 +218,33 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner.import_data.assert_not_called()
             runner.engine.search_profile.assert_not_called()
 
+    async def test_single_browser_closes_a_profile_before_opening_another(self):
+        with TemporaryDirectory() as directory:
+            active = set()
+            opened = []
+
+            @asynccontextmanager
+            async def browser_session(profile_dir):
+                self.assertFalse(active)
+                active.add(profile_dir)
+                opened.append(profile_dir)
+                try:
+                    yield Mock(open_platform=AsyncMock(return_value=Mock(process=AsyncMock(return_value="failed"))))
+                finally:
+                    active.remove(profile_dir)
+
+            runner = self.runner(directory, AsyncMock(), [
+                Person("Todd", "Data Ops"), Person("Amber", "Sales"),
+            ])
+            runner.single_browser = True
+            runner.browser.session = browser_session
+            instagram = runner.state.for_platform(INSTAGRAM)
+            instagram.remember(INSTAGRAM_TODD, "Todd", "Data Ops")
+            runner.state.remember(AMBER, "Amber", "Sales")
+            await runner.run_parallel()
+            self.assertEqual(opened, [runner.state.profile_dir, instagram.profile_dir, runner.state.profile_dir])
+            self.assertFalse(active)
+
     async def test_rediscovered_legacy_profile_stays_completed_after_cache_upgrade(self):
         with TemporaryDirectory() as directory:
             process = AsyncMock(return_value="sent_request")
