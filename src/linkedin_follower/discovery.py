@@ -43,6 +43,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     matches = {}
     searched = rejected = 0
     skips = {}
+    unchecked = set()
     stopped = stop_check or (lambda: False)
     for role in options.roles:
         if stopped():
@@ -70,11 +71,13 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
             except HatzTransientProfileMatchError as exc:
                 debug("Hatz · skipped %s · %s", url, exc)
                 match = None
+                unchecked.add((role, url))
                 reason = "timed out" if "Timeout" in str(exc) else "temporarily unavailable"
                 skipped = skips[reason] = skips.get(reason, 0) + 1
                 if skipped == 1 or skipped % 5 == 0:
                     progress_log("Hatz %s · skipping candidate (%d skipped)", reason, skipped)
             else:
+                unchecked.discard((role, url))
                 rejected += not match
             if stopped():
                 return list(matches.values())
@@ -86,7 +89,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 progress(searched, list(matches.values()), rejected)
             if len(matches) == options.limit:
                 return list(matches.values())
-    if skips and not matches and not stopped():
+    if unchecked and not matches and not stopped():
         raise HatzProfileMatchError("People search incomplete: Hatz could not verify some candidates. Try again.")
     return list(matches.values())
 

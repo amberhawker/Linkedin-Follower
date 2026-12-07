@@ -10,7 +10,7 @@ from requests import ConnectionError, HTTPError, ReadTimeout, Response
 
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
-from linkedin_follower.hatz import HatzAdapter
+from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
 from linkedin_follower.platforms import LINKEDIN
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.search_scraper import SearchScraper
@@ -235,6 +235,24 @@ class TestDiscovery(TestCase):
                 self.assertEqual(activity, ["Hatz · checking up to 1 candidate",
                                             f"Hatz {skip_reason} · skipping candidate (1 skipped)",
                                             "Hatz · checking up to 1 candidate"])
+
+    def test_successful_recheck_clears_timeout_for_that_profile_and_role(self):
+        for roles in (("Recruiter",), ("Recruiter", "Software")):
+            with self.subTest(roles=roles):
+                search = Mock()
+                first, duplicate = [{"href": TODD}], [{"href": TODD + "?trk=duplicate"}]
+                search.iter_profile_batches.side_effect = (
+                    [[first, duplicate]] if len(roles) == 1 else [[first], [duplicate]]
+                )
+                hatz = Mock()
+                hatz.verify_company_profile.side_effect = [HatzTransientProfileMatchError("ReadTimeout"), None]
+                options = CompanySearch("Acme", roles)
+                if len(roles) == 1:
+                    self.assertEqual(discover_profiles(search, hatz, options), [])
+                else:
+                    with self.assertRaisesRegex(HatzProfileMatchError, "People search incomplete"):
+                        discover_profiles(search, hatz, options)
+                self.assertEqual(hatz.verify_company_profile.call_count, 2)
 
     def test_verifies_deduplicates_and_caps_matches(self):
         search = Mock()
