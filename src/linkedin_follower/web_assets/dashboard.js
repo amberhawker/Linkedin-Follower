@@ -10,6 +10,7 @@ const profiles = new Map();
 const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
+let otherRunIds = new Set();
 let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
 let discovery = null;
 
@@ -30,8 +31,9 @@ function pretty(value) {
     return value ? value.replaceAll('_', ' ') : '—';
 }
 
-function hasActiveRun() {
-    return active !== null || run?.state === 'running' || run?.state === 'stopping';
+function hasOwnActiveRun() {
+    return (active !== null && !otherRunIds.has(active)) ||
+        (run?.owned !== false && (run?.state === 'running' || run?.state === 'stopping'));
 }
 
 function render() {
@@ -40,7 +42,7 @@ function render() {
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
     byId('validate').disabled = pending;
-    byId('discover').disabled = pending || hasActiveRun();
+    byId('discover').disabled = pending || hasOwnActiveRun();
     byId('discover').textContent = finding ? 'Searching…' : 'Find people';
     byId('cancel-search').hidden = !finding;
     byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
@@ -154,6 +156,7 @@ async function listRuns(selected, refresh = false) {
     if (refresh && (run !== before || pending)) return null;
     active = result.active;
     multiUser = result.multi_user === true;
+    otherRunIds = new Set(result.runs.filter(item => item.owned === false).map(item => item.id));
     const id = selected ?? run?.id ?? active ?? result.runs.find(item => item.state !== 'ready')?.id;
     history.replaceChildren(new Option('No run', ''));
     for (const item of result.runs) {
@@ -191,7 +194,7 @@ function select(item) {
         case 'run':
             if (run.state !== event.run.state || active !== event.active ||
                 run.queue_position !== event.run.queue_position) {
-                listRuns(run.id).catch(() => {});
+                listRuns(run.id).then(render).catch(() => {});
             }
             run = event.run;
             active = event.active;
@@ -312,7 +315,7 @@ setup.addEventListener('submit', event => {
 });
 companySearch.addEventListener('submit', event => {
     event.preventDefault();
-    if (pending || hasActiveRun()) return;
+    if (pending || hasOwnActiveRun()) return;
     const previous = run;
     const fields = new FormData(companySearch);
     const options = {

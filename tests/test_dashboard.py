@@ -138,3 +138,42 @@ class TestDashboard(TestCase):
             assert.equal(get('cancel-search').hidden, true);
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_users_active_run_does_not_block_admin_people_search(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: id === 'source' ? 'company' : '',
+            };
+            const other = {id: 'other', owner: 'other@example.test', owned: false, state: 'running',
+                people: 1, completed: 0, stopped_platforms: [], options: {platform: 'linkedin'}};
+            const requests = [];
+            const context = vm.createContext({
+                document: {getElementById: get}, Option: class {}, setInterval() {},
+                FormData: class { get(key) { return {company: 'Acme', roles: 'Recruiter', limit: '2'}[key]; } },
+                fetch: async path => {
+                    requests.push(path);
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: other.id, multi_user: true, runs: [other]}
+                        : {id: 'job', state: 'empty', searched: 0, profiles: []}};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            (async () => {
+                await tick();
+                assert.equal(get('history').value, other.id);
+                assert.equal(get('discover').disabled, false);
+                get('company-search').submit({preventDefault() {}});
+                await tick();
+                assert.deepEqual(requests, ['/api/runs', '/api/discovery-jobs']);
+                assert.equal(get('history').value, other.id);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
