@@ -58,8 +58,10 @@ class TestProfiles(TestCase):
             state.load()
             self.assertEqual(state.completed, {TODD, other_amber})
             self.assertEqual(state.lookup("Amber", "New Org"), other_amber)
-            self.assertIsNone(state.lookup("Amber", "Unrelated Org", allow_legacy=True))
-            self.assertEqual(state.lookup("Todd", "Old Org", allow_legacy=True), TODD)
+            self.assertIsNone(state.lookup("Amber", "Unrelated Org"))
+            self.assertIsNone(state.lookup("Todd", "Old Org"))
+            state.remember(TODD, "Todd", "")
+            self.assertIsNone(state.lookup("Todd", ""))
 
     def test_workbook_columns(self):
         with TemporaryDirectory() as directory:
@@ -143,6 +145,21 @@ class TestProfiles(TestCase):
             self.assertEqual(default.completed, {INSTAGRAM_TODD})
             self.assertNotEqual(first.csv_path, second.csv_path)
 
+    def test_upgrading_shared_cache_keeps_legacy_completion_in_default_account(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "urlcache.json").write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            alternate = RunState(root, profile_dir=root / "alternate")
+            alternate.load()
+            alternate.remember(TODD, "Todd", "Data Ops")
+            alternate.load()
+            self.assertEqual(alternate.completed, set())
+            default = RunState(root)
+            default.load()
+            self.assertEqual(default.completed, {TODD})
+            self.assertEqual(default.lookup("Todd", "Data Ops"), TODD)
+
 
 class TestCLI(TestCase):
     def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):
@@ -200,6 +217,63 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             process.assert_awaited_once_with(AMBER)
             runner.import_data.assert_not_called()
             runner.engine.search_profile.assert_not_called()
+
+    async def test_rediscovered_legacy_profile_stays_completed_after_cache_upgrade(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.hatz.chud_ai.return_value = TODD
+
+            statuses = []
+            await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual([event.status for event in statuses], ["searching", "already_completed"])
+            statuses.clear()
+            await runner.run_parallel(on_status=statuses.append)
+            self.assertEqual([event.status for event in statuses], ["already_completed"])
+            runner.engine.search_profile.assert_called_once()
+            process.assert_not_awaited()
+
+    async def test_legacy_completion_does_not_transfer_to_a_different_url(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            other_todd = "https://www.linkedin.com/in/todd-at-data-ops/"
+            runner.engine.search_profile.return_value = [{"href": other_todd}]
+            runner.hatz.chud_ai.return_value = other_todd
+
+            self.assertEqual(await runner.run_parallel(), RunResult((other_todd,)))
+            process.assert_awaited_once_with(other_todd)
+
+    async def test_read_only_default_history_does_not_abort_alternate_run(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            process = AsyncMock(return_value="sent_request")
+            runner = self.runner(directory, process)
+            default = runner.state
+            default.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
+            (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
+            runner.state = RunState(root, profile_dir=root / "alternate")
+            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.hatz.chud_ai.return_value = TODD
+            open_file = Path.open
+
+            def open_with_read_only_history(path, mode="r", *args, **kwargs):
+                if path == default.csv_path and mode == "a":
+                    raise PermissionError("Default history is read-only")
+                return open_file(path, mode, *args, **kwargs)
+
+            with patch.object(Path, "open", open_with_read_only_history):
+                with self.assertLogs("linkedin_follower.state", level="WARNING"):
+                    self.assertEqual(await runner.run_parallel(), RunResult((TODD,)))
+            process.assert_awaited_once_with(TODD)
+            default.load()
+            self.assertEqual(default.completed, {TODD})
+            self.assertIsNone(default.lookup("Todd", "Data Ops"))
 
     async def test_stop_cancels_active_item_and_closes_browser(self):
         entered = asyncio.Event()
@@ -306,6 +380,29 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(runner.engine.search_profile.call_count, 1)
             self.assertEqual(runner.engine.search_profile.call_args.args[0], "linkedin Amber Sales")
             self.assertIs(runner.engine.search_profile.call_args.kwargs["platform"], LINKEDIN)
+
+    async def test_instagram_search_skips_linkedin_namesakes(self):
+        with TemporaryDirectory() as directory:
+            process = AsyncMock()
+            runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            linkedin = runner.state
+            linkedin.cache_path.write_text(json.dumps({
+                TODD: "Todd",
+                AMBER: {"name": "Amber", "organization": "Other Org"},
+            }), encoding="utf-8")
+            runner.state = linkedin.for_platform(INSTAGRAM)
+            runner.platform = INSTAGRAM
+            runner.engine.search_profile.return_value = []
+
+            self.assertEqual(await runner.run_parallel(), RunResult())
+            calls = runner.engine.search_profile.call_args_list
+            self.assertEqual([call.args[0] for call in calls], [
+                INSTAGRAM.search_query("Todd", "Data Ops"),
+                INSTAGRAM.search_query("Amber", "Sales"),
+            ])
+            self.assertEqual([call.kwargs["platform"] for call in calls], [INSTAGRAM, INSTAGRAM])
+            self.open_platform.assert_not_awaited()
+            process.assert_not_awaited()
 
     async def test_login_checks_feed_not_presence_of_profile_dir(self):
         page = AsyncMock()

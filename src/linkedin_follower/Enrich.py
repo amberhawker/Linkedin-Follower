@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -68,7 +68,6 @@ class Enrichinator:
         stop_event: asyncio.Event, stopped_platforms: dict[str, str], emit: StatusCallback,
         discovered: list[DiscoveredProfile] | None,
     ) -> None:
-        counts = Counter(person.name for person in people)
         queued = set()
         selected = self.platform.key
 
@@ -103,7 +102,7 @@ class Enrichinator:
             name, org = person.name, person.organization
             selected_cached = False
             for key, state in states.items():
-                if url := state.lookup(name, org, allow_legacy=counts[name] == 1):
+                if url := state.lookup(name, org):
                     selected_cached = selected_cached or key == selected
                     await enqueue(person, state, url)
             if selected_cached or search_stopped():
