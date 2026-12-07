@@ -33,6 +33,8 @@ python run.py --input outreach.xlsx --organization-column Company --skip-columns
 
 LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. If a person has a cached Instagram URL, it can still be followed in LinkedIn mode, and vice versa. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
 
+If the public search engines are throttled, I can set `BRAVE_SEARCH_API_KEY` in `.env` to use the [Brave Web Search API](https://api-dashboard.search.brave.com/) for the Brave search step. Without a key, Follower uses the same public search engines as before.
+
 ## Login and saved progress
 
 Sign into Chrome when the app asks; it checks a platform only when there's something to open there. It waits for login on the selected platform in headed mode, but skips cached items on the other platform if you're signed out there. A login wall or an action limit stops that platform, not the rest of the run.
