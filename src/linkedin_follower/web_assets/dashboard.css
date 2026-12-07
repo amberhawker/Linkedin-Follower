@@ -88,7 +88,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 #login-status { margin-top: 12px; padding: 10px 12px; border-radius: 6px; background: var(--warning-soft); color: var(--warning); font-size: 13px; }
 #screen ~ .actions { margin-top: 16px; }
 #notice { overflow-wrap: anywhere; margin-top: 12px; color: var(--danger); font-size: 13px; }
-#notice:empty { display: none; }
+#notice:empty { margin-top: 0; }
 .wide { grid-column: 1 / -1; }
 .table, #log { max-height: 300px; overflow: auto; }
 table { border-collapse: collapse; width: 100%; text-align: left; font-size: 13px; }
