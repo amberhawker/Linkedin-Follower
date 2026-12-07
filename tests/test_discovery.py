@@ -382,3 +382,18 @@ class TestDiscovery(TestCase):
         for candidate in (wrong_title, wrong_location, correct):
             hatz.verify_company_profile.assert_any_call(candidate, "Acme", "Recruit", "Toronto", platform=INSTAGRAM)
         hatz.chud_ai.assert_not_called()
+
+    def test_all_limit_counts_distinct_seed_profiles_even_when_names_and_titles_match(self):
+        other_todd = "https://www.linkedin.com/in/other-todd/"
+        instagram = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.side_effect = lambda query, *, platform, **kwargs: (
+            iter([[{"href": TODD}, {"href": other_todd}, {"href": AMBER}]]) if platform is LINKEDIN
+            else iter([[{"href": instagram}]])
+        )
+        search.search_profile.side_effect = [[{"href": instagram}], [{"href": instagram}]]
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        options = CompanySearch("Acme", ("Recruiter",), limit=2, platform="all")
+        self.assertEqual([profile.url for profile in discover_profiles(search, hatz, options)],
+                         [TODD, instagram, other_todd])
+        self.assertNotIn(AMBER, [call.args[0]["href"] for call in hatz.verify_company_profile.call_args_list])

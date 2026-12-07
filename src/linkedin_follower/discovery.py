@@ -109,7 +109,8 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     searched = rejected = 0
     skips = {}
     unchecked = set()
-    people = {}
+    found = 0
+    platforms = search_platforms(options.platform)
     stopped = stop_check or (lambda: False)
 
     def verify(platform, candidate, role, url):
@@ -147,29 +148,26 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 name, title = match
                 profile = DiscoveredProfile(name, options.company, title, url, platform.key)
                 matches[key] = profile
-                people.setdefault(name.casefold(), {})[platform.key] = (profile, role)
+                found += 1
             if progress is not None:
                 progress(searched, list(matches.values()), rejected)
-            count = len(people) if options.platform == ALL_PLATFORMS else len(matches)
-            if count >= options.limit:
+            if match and options.platform == ALL_PLATFORMS:
+                for target in platforms:
+                    if stopped():
+                        return list(matches.values())
+                    if target.key == platform.key:
+                        continue
+                    related = cross_platform_match(search, verify, target, profile, role, stopped)
+                    if related:
+                        matches.setdefault((related.platform, related.url), related)
+                    if progress is not None:
+                        progress(searched, list(matches.values()), rejected)
+            if found >= options.limit:
                 break
         else:
             continue
         break
 
-    if options.platform == ALL_PLATFORMS:
-        for profiles in people.values():
-            seed, role = next(iter(profiles.values()))
-            for platform in search_platforms(options.platform):
-                if stopped():
-                    return list(matches.values())
-                if platform.key in profiles:
-                    continue
-                match = cross_platform_match(search, verify, platform, seed, role, stopped)
-                if match:
-                    matches.setdefault((match.platform, match.url), match)
-                if progress is not None:
-                    progress(searched, list(matches.values()), rejected)
     if unchecked and not matches and not stopped():
         raise HatzProfileMatchError("People search incomplete: Hatz could not verify some candidates. Try again.")
     return list(matches.values())
