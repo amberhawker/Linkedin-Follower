@@ -95,6 +95,20 @@ class TestDiscovery(TestCase):
             self.assertEqual([row["href"] for row in search.search_profile("Acme")], [TODD, AMBER])
         self.assertEqual([call.kwargs["params"]["offset"] for call in request.call_args_list], [0, 1])
 
+    def test_brave_api_counts_unique_urls_across_overlapping_pages(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["brave"])
+        search._wait = Mock(return_value=False)
+        pages = [Mock(status_code=200, json=Mock(return_value={
+            "query": {"more_results_available": True},
+            "web": {"results": [{"url": f"https://linkedin.com/in/profile-{index}/"} for index in indexes]},
+        })) for indexes in (range(20), range(20), range(20, 40), range(40, 60))]
+        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages) as request:
+            batch = search.search_profile("Acme", max_results=50)
+        self.assertEqual([row["href"] for row in batch],
+                         [f"https://linkedin.com/in/profile-{index}/" for index in range(50)])
+        self.assertEqual([call.kwargs["params"]["offset"] for call in request.call_args_list], [0, 1, 2, 3])
+
     def test_search_continues_after_an_engine_returns_only_unverified_profiles(self):
         search = SearchScraper(["brave", "duckduckgo", "google"])
         search._wait = Mock(return_value=False)

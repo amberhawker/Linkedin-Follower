@@ -44,7 +44,7 @@ class SearchScraper:
         if max_results <= 0:
             return []
         count = min(max_results, 20)
-        results = []
+        results = {}
         for offset in range(10):
             if stop_check():
                 break
@@ -63,13 +63,15 @@ class SearchScraper:
             rows = web.get("results", []) if isinstance(web, dict) else None
             if not isinstance(rows, list):
                 raise DDGSException("Brave Search API returned an invalid response.")
-            results.extend({"href": row["url"], "title": row.get("title", ""), "body": row.get("description", "")}
-                           for row in rows if isinstance(row, dict) and isinstance(row.get("url"), str))
+            for row in rows:
+                if isinstance(row, dict) and (url := row.get("url")) and isinstance(url, str):
+                    results.setdefault(url, {"href": url, "title": row.get("title", ""),
+                                             "body": row.get("description", "")})
             query_info = data.get("query")
             more = query_info.get("more_results_available") if isinstance(query_info, dict) else None
             if len(results) >= max_results or more is False or (more is not True and len(rows) < count):
                 break
-        return results[:max_results]
+        return list(results.values())[:max_results]
 
     @staticmethod
     def _wait(seconds: float, stop_check: Callable[[], bool]) -> bool:
