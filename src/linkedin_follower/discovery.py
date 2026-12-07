@@ -88,6 +88,22 @@ def company_candidates(search, options, role, stopped, stop_check):
             yield platform, candidate
 
 
+def cross_platform_match(search, verify, platform, seed, role, stopped):
+    query = platform.search_query(seed.name, seed.organization)
+    for candidate in search.search_profile(query, stopped, platform=platform):
+        if stopped():
+            break
+        url = platform.profile_url(candidate.get("href") or "")
+        if not url:
+            continue
+        match = verify(platform, candidate, role, url)
+        if match and not stopped():
+            name, title = match
+            if (name.casefold(), title.casefold()) == (seed.name.casefold(), seed.role.casefold()):
+                return DiscoveredProfile(name, seed.organization, title, url, platform.key)
+    return None
+
+
 def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, progress=None) -> list[DiscoveredProfile]:
     matches = {}
     searched = rejected = 0
@@ -95,6 +111,25 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     unchecked = set()
     people = {}
     stopped = stop_check or (lambda: False)
+
+    def verify(platform, candidate, role, url):
+        nonlocal searched, rejected
+        key = (role, platform.key, url)
+        searched += 1
+        try:
+            match = hatz.verify_company_profile(candidate, options.company, role, options.location, platform=platform)
+        except HatzTransientProfileMatchError as exc:
+            debug("Hatz · skipped %s · %s", url, exc)
+            unchecked.add(key)
+            reason = "timed out" if "Timeout" in str(exc) else "temporarily unavailable"
+            skipped = skips[reason] = skips.get(reason, 0) + 1
+            if skipped == 1 or skipped % 5 == 0:
+                progress_log("Hatz %s · skipping candidate (%d skipped)", reason, skipped)
+            return None
+        unchecked.discard(key)
+        rejected += not match
+        return match
+
     for role in options.roles:
         if stopped():
             break
@@ -105,27 +140,14 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
             key = (platform.key, url)
             if not url or key in matches:
                 continue
-            try:
-                match = hatz.verify_company_profile(candidate, options.company, role, options.location, platform=platform)
-            except HatzTransientProfileMatchError as exc:
-                debug("Hatz · skipped %s · %s", url, exc)
-                match = None
-                unchecked.add((role, key))
-                reason = "timed out" if "Timeout" in str(exc) else "temporarily unavailable"
-                skipped = skips[reason] = skips.get(reason, 0) + 1
-                if skipped == 1 or skipped % 5 == 0:
-                    progress_log("Hatz %s · skipping candidate (%d skipped)", reason, skipped)
-            else:
-                unchecked.discard((role, key))
-                rejected += not match
+            match = verify(platform, candidate, role, url)
             if stopped():
                 return list(matches.values())
-            searched += 1
             if match:
                 name, title = match
                 profile = DiscoveredProfile(name, options.company, title, url, platform.key)
                 matches[key] = profile
-                people.setdefault(name.casefold(), {})[platform.key] = profile
+                people.setdefault(name.casefold(), {})[platform.key] = (profile, role)
             if progress is not None:
                 progress(searched, list(matches.values()), rejected)
             count = len(people) if options.platform == ALL_PLATFORMS else len(matches)
@@ -137,17 +159,15 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
 
     if options.platform == ALL_PLATFORMS:
         for profiles in people.values():
-            seed = next(iter(profiles.values()))
+            seed, role = next(iter(profiles.values()))
             for platform in search_platforms(options.platform):
                 if stopped():
                     return list(matches.values())
                 if platform.key in profiles:
                     continue
-                url = find_person_profile(search, hatz, platform, seed.name, seed.organization, stopped)
-                key = (platform.key, url)
-                if url and key not in matches:
-                    matches[key] = DiscoveredProfile(seed.name, seed.organization, seed.role, url, platform.key)
-                searched += 1
+                match = cross_platform_match(search, verify, platform, seed, role, stopped)
+                if match:
+                    matches.setdefault((match.platform, match.url), match)
                 if progress is not None:
                     progress(searched, list(matches.values()), rejected)
     if unchecked and not matches and not stopped():

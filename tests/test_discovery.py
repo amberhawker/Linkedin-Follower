@@ -354,7 +354,6 @@ class TestDiscovery(TestCase):
         search.iter_profile_batches.return_value = [[{"href": TODD}]]
         search.search_profile.side_effect = [[{"href": instagram}], [{"href": extra}]]
         hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
-        hatz.chud_ai.side_effect = [instagram, extra]
         with patch.dict(PLATFORMS, {"extra": adapter}):
             options = CompanySearch("Acme", ("Recruiter",), limit=1, platform="all")
             self.assertEqual(discover_profiles(search, hatz, options), [
@@ -364,3 +363,22 @@ class TestDiscovery(TestCase):
             ])
         self.assertEqual([call.kwargs["platform"] for call in search.search_profile.call_args_list],
                          [INSTAGRAM, adapter])
+
+    def test_cross_platform_match_rechecks_role_location_name_and_verified_title(self):
+        wrong_title = {"href": "https://www.instagram.com/other-todd/", "title": "Todd, Recruiting Coordinator"}
+        wrong_location = {"href": "https://www.instagram.com/not-toronto/", "title": "Todd, New York"}
+        correct = {"href": "https://www.instagram.com/todd/", "title": "Todd, Recruiter, Toronto"}
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.return_value = [[{"href": TODD}]]
+        search.search_profile.return_value = [wrong_title, wrong_location, correct]
+        hatz.verify_company_profile.side_effect = [
+            ("Todd", "Recruiter"), ("Todd", "Recruiting Coordinator"), None, ("Todd", "Recruiter"),
+        ]
+        options = CompanySearch("Acme", ("Recruit",), "Toronto", 1, "all")
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
+            DiscoveredProfile("Todd", "Acme", "Recruiter", correct["href"], "instagram"),
+        ])
+        for candidate in (wrong_title, wrong_location, correct):
+            hatz.verify_company_profile.assert_any_call(candidate, "Acme", "Recruit", "Toronto", platform=INSTAGRAM)
+        hatz.chud_ai.assert_not_called()
