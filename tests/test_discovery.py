@@ -12,8 +12,8 @@ from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.platforms import LINKEDIN
+from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.search_scraper import SearchScraper
-from linkedin_follower.run_debug import sink
 
 TODD = "https://www.linkedin.com/in/todd/"
 AMBER = "https://www.linkedin.com/in/amber/"
@@ -128,10 +128,20 @@ class TestDiscovery(TestCase):
         search.engine.text = Mock(return_value=[{"href": AMBER}])
         payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
         pages = [Mock(status_code=200, json=Mock(return_value=payload)), Mock(status_code=429)]
-        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages), \
-             self.assertLogs("linkedin_follower.search_scraper", "WARNING") as logs:
-            self.assertEqual([row["href"] for row in search.search_profile("Acme")], [TODD])
+        messages, progress = [], []
+        verbose_token = sink.set(messages.append)
+        progress_token = progress_sink.set(progress.append)
+        try:
+            with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages), \
+                 self.assertLogs("linkedin_follower.search_scraper", "WARNING") as logs:
+                self.assertEqual([row["href"] for row in search.search_profile("Acme")], [TODD])
+        finally:
+            progress_sink.reset(progress_token)
+            sink.reset(verbose_token)
         self.assertIn("HTTP 429", logs.output[0])
+        self.assertEqual(progress, ["Searching Brave API…"])
+        self.assertRegex(messages[0], r"Brave API · query 'Acme' · offset 0 · 1 results · HTTP 200 · [\d.]+s")
+        self.assertRegex(messages[1], r"Brave API · query 'Acme' · offset 1 · 0 results · HTTP 429 · [\d.]+s")
         search.engine.text.assert_not_called()
 
     def test_search_continues_after_an_engine_returns_only_unverified_profiles(self):
@@ -178,6 +188,18 @@ class TestDiscovery(TestCase):
         self.assertEqual(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"), ("Amber", "Recruiter"))
         self.assertIn("currently holds", hatz._profile_match.call_args.args[0])
 
+    def test_verifier_logs_rejected_candidate_and_reason(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        hatz._profile_match = Mock(return_value='{"reason":"role"}')
+        messages = []
+        token = sink.set(messages.append)
+        try:
+            candidate = {"title": "Amber at Acme", "href": AMBER}
+            self.assertIsNone(hatz.verify_company_profile(candidate, "Acme", "recruiter", ""))
+        finally:
+            sink.reset(token)
+        self.assertEqual(messages, [f"Hatz · rejected Amber at Acme · {AMBER} · role"])
+
     def test_company_search_skips_transient_hatz_errors_and_checks_the_next_candidate(self):
         unavailable = Response()
         unavailable.status_code = 503
@@ -194,18 +216,25 @@ class TestDiscovery(TestCase):
                 success.json.return_value = {"choices": [{"message": {
                     "content": '{"name":"Amber","role":"Recruiter"}',
                 }}]}
-                diagnostics = []
+                diagnostics, activity = [], []
                 progress = Mock()
                 token = sink.set(diagnostics.append)
+                progress_token = progress_sink.set(activity.append)
                 try:
                     with patch("linkedin_follower.hatz.rq.post", side_effect=[error, success]):
                         matches = discover_profiles(search, hatz, CompanySearch("Acme", ("Recruiter",), limit=1),
                                                     progress=progress)
                 finally:
+                    progress_sink.reset(progress_token)
                     sink.reset(token)
                 self.assertEqual(matches, [DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER)])
                 self.assertIn(f"Hatz · skipped {TODD} · {reason}", diagnostics)
                 self.assertEqual([call.args[0] for call in progress.call_args_list], [1, 2])
+                self.assertEqual([call.args[2] for call in progress.call_args_list], [0, 0])
+                skip_reason = "timed out" if reason == "ReadTimeout" else "temporarily unavailable"
+                self.assertEqual(activity, ["Hatz · checking up to 1 candidate",
+                                            f"Hatz {skip_reason} · skipping candidate (1 skipped)",
+                                            "Hatz · checking up to 1 candidate"])
 
     def test_verifies_deduplicates_and_caps_matches(self):
         search = Mock()

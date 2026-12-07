@@ -1,10 +1,9 @@
 import csv
 from dataclasses import dataclass
-from itertools import chain
 
 from linkedin_follower.hatz import HatzTransientProfileMatchError
 from linkedin_follower.platforms import LINKEDIN
-from linkedin_follower.run_debug import debug
+from linkedin_follower.run_debug import debug, progress_log
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
@@ -42,7 +41,8 @@ class DiscoveredProfile:
 
 def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, progress=None) -> list[DiscoveredProfile]:
     matches = {}
-    searched = 0
+    searched = rejected = 0
+    skips = {}
     stopped = stop_check or (lambda: False)
     for role in options.roles:
         if stopped():
@@ -53,8 +53,13 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
         )
         kwargs = {"stop_check": stop_check} if stop_check is not None else {}
         batches = search.iter_profile_batches(query, platform=LINKEDIN, max_results=MAX_LIMIT, **kwargs)
-        candidates = chain.from_iterable(batches)
-        for candidate in candidates:
+
+        def candidates():
+            for batch in batches:
+                progress_log("Hatz · checking up to %d candidate%s", len(batch), "" if len(batch) == 1 else "s")
+                yield from batch
+
+        for candidate in candidates():
             if stopped():
                 return list(matches.values())
             url = LINKEDIN.profile_url(candidate.get("href") or "")
@@ -65,6 +70,12 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
             except HatzTransientProfileMatchError as exc:
                 debug("Hatz · skipped %s · %s", url, exc)
                 match = None
+                reason = "timed out" if "Timeout" in str(exc) else "temporarily unavailable"
+                skipped = skips[reason] = skips.get(reason, 0) + 1
+                if skipped == 1 or skipped % 5 == 0:
+                    progress_log("Hatz %s · skipping candidate (%d skipped)", reason, skipped)
+            else:
+                rejected += not match
             if stopped():
                 return list(matches.values())
             searched += 1
@@ -72,7 +83,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 name, title = match
                 matches[url] = DiscoveredProfile(name, options.company, title, url)
             if progress is not None:
-                progress(searched, list(matches.values()))
+                progress(searched, list(matches.values()), rejected)
             if len(matches) == options.limit:
                 return list(matches.values())
     return list(matches.values())

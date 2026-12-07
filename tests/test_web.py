@@ -19,7 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
 from linkedin_follower.live_chrome import LiveChrome, Screencast
-from linkedin_follower.run_debug import sink
+from linkedin_follower.run_debug import debug, progress_log, sink
 from linkedin_follower.setup import BrowserStartupError
 from linkedin_follower.web import COOKIE, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
@@ -457,6 +457,34 @@ class TestWeb(TestCase):
                 return job
             sleep(0.01)
         self.fail(f"People search job did not reach expected state: {job}")
+
+    def test_people_search_exposes_progress_logs_and_replays_them_on_the_saved_run(self):
+        match = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+
+        def work(progress):
+            progress_log("Searching Brave API…")
+            debug("Brave API · request details")
+            progress(3, [match], 2)
+            return [match]
+
+        async def discover(query, *, stop_check, progress):
+            return await asyncio.to_thread(work, progress)
+
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discovery-jobs", json={"company": "Acme", "roles": ["recruiter"]})
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            job = self.wait_for_discovery(client, route, lambda job: job["state"] == "ready")
+            self.assertEqual((job["searched"], job["rejected"], len(job["profiles"])), (3, 2, 1))
+            self.assertEqual([(line["message"], line["verbose"]) for line in job["log"]], [
+                ("Searching Brave API…", False), ("Brave API · request details", True),
+            ])
+            with client.websocket_connect(f"/ws/{job['run']['id']}", headers=ORIGIN) as socket:
+                regular = [socket.receive_json(), socket.receive_json(), socket.receive_json()]
+                self.assertEqual([event["type"] for event in regular], ["discovered", "log", "run"])
+                self.assertEqual(regular[1]["message"], "Searching Brave API…")
+                socket.send_json({"type": "verbose", "enabled": True})
+                self.assertEqual(socket.receive_json()["message"], "Brave API · request details")
 
     def test_people_search_job_saves_a_ready_run_or_reports_empty_and_error(self):
         match = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
