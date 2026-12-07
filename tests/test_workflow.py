@@ -14,9 +14,11 @@ from linkedin_follower.Enrich import Enrichinator, Person, RunResult
 from linkedin_follower.browser_driver import BrowserSession
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import DiscoveredProfile
+from linkedin_follower.hatz import HatzTransientProfileMatchError
 from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
+from linkedin_follower.run_debug import sink
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import BrowserStartupError, LoginRequiredError, chrome_session, ensure_login, remove_stale_lock
 from linkedin_follower.state import RunState
@@ -266,6 +268,23 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult())
             process.assert_awaited_once_with(TODD)
             self.assertEqual(statuses[-1].status, "already_completed")
+
+    async def test_workbook_continues_after_transient_hatz_error(self):
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, AsyncMock(return_value="sent_request"),
+                                 [Person("First", "Sales"), Person("Amber", "Sales")])
+            runner.engine.search_profile.side_effect = [[{"href": TODD}], [{"href": AMBER}]]
+            runner.hatz.chud_ai.side_effect = [HatzTransientProfileMatchError("ReadTimeout"), AMBER]
+            diagnostics, statuses = [], []
+            token = sink.set(diagnostics.append)
+            try:
+                result = await runner.run_parallel(on_status=statuses.append)
+            finally:
+                sink.reset(token)
+            self.assertEqual(result, RunResult((AMBER,)))
+            self.assertEqual([event.status for event in statuses if event.person.name == "First"],
+                             ["searching", "no_match"])
+            self.assertIn("Hatz · skipped First (Sales) · ReadTimeout", diagnostics)
 
     async def test_discovered_profiles_use_verified_urls_and_completion(self):
         with TemporaryDirectory() as directory:

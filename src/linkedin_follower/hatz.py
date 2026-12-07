@@ -26,6 +26,10 @@ class HatzProfileMatchError(RuntimeError):
     pass
 
 
+class HatzTransientProfileMatchError(HatzProfileMatchError):
+    pass
+
+
 class HatzAdapter:
     def __init__(self, hatz_url, hatz_api_key, hatz_model):
         self.hatz_base_url = hatz_url.removesuffix("/chat/completions")
@@ -284,7 +288,6 @@ class HatzAdapter:
             "the requested location if specified. Past jobs, company mentions, and uncertain matches do not count. "
             'Return only JSON {"name":"full name","role":"current title"} or null if any evidence is missing.',
             json.dumps({"company": company, "role": role, "location": location, "result": candidate}),
-            raise_on_error=True,
         )
         if not answer:
             return None
@@ -299,7 +302,7 @@ class HatzAdapter:
             return name.strip(), title.strip()
         return None
 
-    def _profile_match(self, system_prompt, user_message, *, raise_on_error=False) -> str | None:
+    def _profile_match(self, system_prompt, user_message) -> str:
         headers = {
             "X-API-Key": self.hatz_api_key,
             "Content-Type": "application/json",
@@ -320,6 +323,8 @@ class HatzAdapter:
             return data["choices"][0]["message"]["content"].strip()
         except Exception as e:
             logger.warning("Hatz profile matching failed (%s).", type(e).__name__)
-            if raise_on_error:
-                raise HatzProfileMatchError("Hatz could not verify profiles. Check the API key or try again.") from e
-            return None
+            if isinstance(e, (rq.Timeout, rq.ConnectionError)):
+                raise HatzTransientProfileMatchError(type(e).__name__) from e
+            if isinstance(e, rq.HTTPError) and e.response is not None and 500 <= e.response.status_code < 600:
+                raise HatzTransientProfileMatchError(f"HTTP {e.response.status_code}") from e
+            raise HatzProfileMatchError("Hatz could not verify profiles. Check the API key or try again.") from e

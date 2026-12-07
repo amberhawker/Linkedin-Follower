@@ -2,7 +2,9 @@ import csv
 from dataclasses import dataclass
 from itertools import chain
 
+from linkedin_follower.hatz import HatzTransientProfileMatchError
 from linkedin_follower.platforms import LINKEDIN
+from linkedin_follower.run_debug import debug
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 50
@@ -58,7 +60,11 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
             url = LINKEDIN.profile_url(candidate.get("href") or "")
             if not url or url in matches:
                 continue
-            match = hatz.verify_company_profile(candidate, options.company, role, options.location)
+            try:
+                match = hatz.verify_company_profile(candidate, options.company, role, options.location)
+            except HatzTransientProfileMatchError as exc:
+                debug("Hatz · skipped %s · %s", url, exc)
+                match = None
             if stopped():
                 return list(matches.values())
             searched += 1

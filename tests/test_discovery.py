@@ -6,13 +6,14 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from requests import HTTPError
+from requests import ConnectionError, HTTPError, ReadTimeout, Response
 
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter
 from linkedin_follower.platforms import LINKEDIN
 from linkedin_follower.search_scraper import SearchScraper
+from linkedin_follower.run_debug import sink
 
 TODD = "https://www.linkedin.com/in/todd/"
 AMBER = "https://www.linkedin.com/in/amber/"
@@ -176,6 +177,35 @@ class TestDiscovery(TestCase):
         self.assertIsNone(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"))
         self.assertEqual(hatz.verify_company_profile(candidate, "Acme", "recruiter", "Toronto"), ("Amber", "Recruiter"))
         self.assertIn("currently holds", hatz._profile_match.call_args.args[0])
+
+    def test_company_search_skips_transient_hatz_errors_and_checks_the_next_candidate(self):
+        unavailable = Response()
+        unavailable.status_code = 503
+        for error, reason in ((ReadTimeout(), "ReadTimeout"), (ConnectionError(), "ConnectionError"),
+                              (HTTPError(response=unavailable), "HTTP 503")):
+            with self.subTest(reason=reason):
+                search = Mock()
+                search.iter_profile_batches.return_value = [[{"href": TODD}], [{"href": AMBER}]]
+                hatz = HatzAdapter.__new__(HatzAdapter)
+                hatz.hatz_api_key = "test-token"
+                hatz.hatz_url = "https://example.test"
+                hatz.hatz_model = "test-model"
+                success = Mock()
+                success.json.return_value = {"choices": [{"message": {
+                    "content": '{"name":"Amber","role":"Recruiter"}',
+                }}]}
+                diagnostics = []
+                progress = Mock()
+                token = sink.set(diagnostics.append)
+                try:
+                    with patch("linkedin_follower.hatz.rq.post", side_effect=[error, success]):
+                        matches = discover_profiles(search, hatz, CompanySearch("Acme", ("Recruiter",), limit=1),
+                                                    progress=progress)
+                finally:
+                    sink.reset(token)
+                self.assertEqual(matches, [DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER)])
+                self.assertIn(f"Hatz · skipped {TODD} · {reason}", diagnostics)
+                self.assertEqual([call.args[0] for call in progress.call_args_list], [1, 2])
 
     def test_verifies_deduplicates_and_caps_matches(self):
         search = Mock()
