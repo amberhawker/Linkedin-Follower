@@ -339,6 +339,7 @@ companySearch.addEventListener('submit', event => {
     discovery = {state: 'searching', searched: 0, profiles: []};
     select(null);
     history.value = '';
+    history.title = '';
     action(async () => {
         try {
             showDiscovery(await api('/api/discovery-jobs', {
