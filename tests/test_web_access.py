@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import sqlite3
@@ -5,6 +6,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -16,7 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from linkedin_follower.Enrich import RunResult
 from linkedin_follower.state import RunState
 from linkedin_follower.web import create_app, serve
-from linkedin_follower.web_access import CloudflareAccess
+from linkedin_follower.web_access import JWKS_REFRESH_INTERVAL, CloudflareAccess
 from linkedin_follower.web_runs import RunOptions, real_runner
 from linkedin_follower.web_storage import UserStorage
 
@@ -73,12 +75,44 @@ class TestWebAccess(TestCase):
             self.assertEqual(self.fetch.call_args.args[0].full_url, f"{ISSUER}/cdn-cgi/access/certs")
 
     def test_unknown_key_refreshes_cached_jwks(self):
-        with TestClient(self.app()) as client:
+        with TestClient(self.app()) as client, patch("linkedin_follower.web_access.monotonic", return_value=100) as now:
             self.assertEqual(client.get("/", headers=self.headers()).status_code, 200)
             self.keys = [self.jwk(self.other_key, "rotated")]
             rotated = self.headers(key=self.other_key, kid="rotated")
+            self.assertEqual(client.get("/", headers=rotated).status_code, 401)
+            self.assertEqual(self.fetch.call_count, 1)
+            now.return_value += JWKS_REFRESH_INTERVAL
             self.assertEqual(client.get("/", headers=rotated).status_code, 200)
             self.assertEqual(client.get("/", headers=rotated).status_code, 200)
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_cached_key_signs_in_during_failed_refresh_and_misses_back_off(self):
+        async def check(now):
+            known = self.headers()["Cf-Access-Jwt-Assertion"]
+            unknown = self.headers(kid="unknown")["Cf-Access-Jwt-Assertion"]
+            self.assertEqual(await self.access.identity(known), TODD)
+            now.return_value += JWKS_REFRESH_INTERVAL
+            started, release = asyncio.Event(), Event()
+            loop = asyncio.get_running_loop()
+
+            def fail(*args, **kwargs):
+                loop.call_soon_threadsafe(started.set)
+                release.wait(3)
+                raise TimeoutError
+
+            self.fetch.side_effect = fail
+            refresh = asyncio.create_task(self.access.identity(unknown))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertEqual(await asyncio.wait_for(self.access.identity(known), 1), TODD)
+            finally:
+                release.set()
+                self.assertIsNone(await refresh)
+            for kid in ("another", "yet-another"):
+                self.assertIsNone(await self.access.identity(self.headers(kid=kid)["Cf-Access-Jwt-Assertion"]))
+
+        with patch("linkedin_follower.web_access.monotonic", return_value=100) as now:
+            asyncio.run(check(now))
         self.assertEqual(self.fetch.call_count, 2)
 
     def test_serve_access_settings_allow_no_password_and_reject_partial_config(self):
