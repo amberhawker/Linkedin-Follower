@@ -15,3 +15,8 @@ openpyxl>=3.1.0
 # Data validation & environment configuration
 pydantic>=2.10.0
 python-dotenv>=1.0.0
+
+# Local web dashboard
+fastapi==0.135.1
+uvicorn==0.41.0
+websockets==17.4

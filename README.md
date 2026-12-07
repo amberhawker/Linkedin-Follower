@@ -50,6 +50,32 @@ Profile matches go in `data/<platform>/urlcache.json`. Completion history goes i
 
 Exit codes: `0` = finished (individual profiles can still fail or have no match); `1` = runtime error; `2` = missing Hatz key or invalid options; `3` = at least one platform stopped early; `130` = interrupted. Completed work is saved even if the run stops early.
 
+## Find people at a company
+
+I use LinkedIn for this, not Instagram. To check the matches without opening Chrome or sending requests:
+
+```sh
+python run.py --platform linkedin --company "Acme" --role recruiter --role "talent partner" --location Toronto --limit 10 --dry-run
+```
+
+Location is optional. Hatz checks the public search snippets for evidence of a current role; those snippets can be out of date. I get a list and a `company-search.csv` in my state directory (`data/` by default). I leave off `--dry-run` when I want to process the matches instead of using a workbook.
+
+In the dashboard I switch **Input** to **Company search · LinkedIn**, enter comma-separated roles, and hit **Discover**. I check the receipt before I hit **Start**.
+
+## Run it from another computer
+
+I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.
+
+Over Tailscale I run `python run.py serve --host YOUR_TAILSCALE_IP` instead, then open `http://YOUR_TAILSCALE_IP:8765` from another device on my tailnet. I don't expose the port publicly.
+
+## Docker
+
+On my Mac I start Docker Desktop, run `cp .env.example .env`, and set `WEB_PASSWORD` and `HATZ_API_KEY` in `.env`. Then I run `docker compose up --build` and open [localhost:8765](http://localhost:8765). When Chrome asks me to sign in, I use **Take control** in the live view, then **Recheck login**.
+
+I use Docker Compose 2.30.0 or newer and leave `WEB_PASSWORD` unquoted in `.env` so characters like `$` are passed through literally.
+
+Compose keeps my Chrome login and run history in named volumes. For Tailscale I add `FOLLOWER_BIND_IP=YOUR_TAILSCALE_IP` to `.env` and open `http://YOUR_TAILSCALE_IP:8765` instead. I keep it off the public internet.
+
 ## Hacking on it
 
 Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.

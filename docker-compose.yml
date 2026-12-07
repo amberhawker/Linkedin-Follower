@@ -1,0 +1,24 @@
+services:
+  follower:
+    build: .
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      CHROME_PATH: /usr/local/bin/follower-chromium
+      CHROME_PROFILE_DIR: /home/follower/chromium
+    ports:
+      - "${FOLLOWER_BIND_IP:-127.0.0.1}:8765:8765"
+    volumes:
+      - follower-state:/app/data
+      - chrome-profile:/home/follower/chromium
+    init: true
+    shm_size: 512mb
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  follower-state:
+  chrome-profile:

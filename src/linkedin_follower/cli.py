@@ -2,17 +2,25 @@ import argparse
 import asyncio
 import logging
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from linkedin_follower.discovery import DEFAULT_LIMIT, CompanySearch, discover_profiles, export_discovery
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Find profiles and process connections or follows on LinkedIn and Instagram.")
     parser.add_argument("--platform", choices=PLATFORMS, help="target platform (default: FOLLOWER_PLATFORM or linkedin)")
-    parser.add_argument("--input", type=Path, default=Path("data/unenriched.xlsx"))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--input", type=Path)
+    source.add_argument("--company", help="discover people at this company on LinkedIn")
+    parser.add_argument("--role", action="append", help="role keyword; repeat for more roles")
+    parser.add_argument("--location")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--dry-run", action="store_true", help="list and export discovery matches without opening Chrome")
     parser.add_argument("--organization-column", default="Organization")
     parser.add_argument("--skip-columns", nargs="*", default=["Phone"], metavar="COLUMN")
     parser.add_argument("--stop-column", default="Data Confidence",
@@ -35,11 +43,28 @@ def parse_args(argv=None):
         args.platform = os.getenv("FOLLOWER_PLATFORM", LINKEDIN.key).strip().lower()
         if args.platform not in PLATFORMS:
             parser.error(f"unsupported FOLLOWER_PLATFORM {args.platform!r}; choose from {', '.join(PLATFORMS)}")
+    args.company_search = None
+    if args.company is not None:
+        if args.platform != LINKEDIN.key:
+            parser.error("Company search is only supported on LinkedIn.")
+        try:
+            args.company_search = CompanySearch(args.company, tuple(args.role or ()), args.location or "",
+                                                DEFAULT_LIMIT if args.limit is None else args.limit)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.role is not None or args.location is not None or args.limit is not None or args.dry_run:
+        parser.error("--role, --location, --limit and --dry-run require --company.")
+    args.input = args.input or Path("data/unenriched.xlsx")
     return args
 
 
 def main(argv=None) -> int:
     load_dotenv()
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "serve":
+        from linkedin_follower.web import serve
+
+        return serve(argv[1:])
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logger = logging.getLogger(__name__)
@@ -59,19 +84,30 @@ def main(argv=None) -> int:
         "https://ai.hatz.ai/v1/chat/completions", api_key, "anthropic.claude-haiku-4-5"
     )
     platform = PLATFORMS[args.platform]
-    state = RunState(args.state_dir, platform, profile_dir=args.profile_dir)
-    browser = BrowserDriver(
-        adapter, chrome_path=args.chrome_path, headless=args.headless,
-        login_timeout=0 if args.no_login_wait or args.headless else 300,
-    )
-    runner = Enrichinator(
-        adapter, SearchScraper(args.engines), browser, state, input_path=args.input,
-        org_name=args.organization_column, skip_cols=args.skip_columns, break_name=args.stop_column,
-    )
 
     async def run():
         try:
-            return await runner.run_parallel()
+            search = SearchScraper(args.engines)
+            matches = None
+            if args.company_search is not None:
+                matches = await asyncio.to_thread(discover_profiles, search, adapter, args.company_search)
+                if args.dry_run:
+                    path = args.state_dir.expanduser() / "company-search.csv"
+                    export_discovery(path, matches)
+                    for match in matches:
+                        print(f"{match.name} | {match.role} | {match.organization} | {match.url}")
+                    print(f"{len(matches)} match(es) written to {path}")
+                    return None
+            state = RunState(args.state_dir, platform, profile_dir=args.profile_dir)
+            browser = BrowserDriver(
+                adapter, chrome_path=args.chrome_path, headless=args.headless,
+                login_timeout=0 if args.no_login_wait or args.headless else 300,
+            )
+            runner = Enrichinator(
+                adapter, search, browser, state, input_path=args.input, org_name=args.organization_column,
+                skip_cols=args.skip_columns, break_name=args.stop_column,
+            )
+            return await runner.run_parallel(discovered=matches)
         finally:
             await adapter.aclose()
 
@@ -83,6 +119,8 @@ def main(argv=None) -> int:
     except (OSError, RuntimeError, ValueError) as exc:
         logger.error("%s", exc)
         return 1
+    if result is None:
+        return 0
     completed_count = len(result.completed_urls)
     if result.stop_reason == "platform_block":
         stopped_names = ", ".join(PLATFORMS[key].name for key in result.stopped_platforms)

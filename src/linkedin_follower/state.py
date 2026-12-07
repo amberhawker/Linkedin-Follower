@@ -28,6 +28,7 @@ class RunState:
         self.csv_path = self.directory / "accounts" / account_key / "succeedlist.csv"
         self.cache: dict[str, dict[str, str]] = {}
         self.completed: set[str] = set()
+        self._legacy_completed: set[str] = set()
 
     def for_platform(self, platform: Platform) -> "RunState":
         if platform.key == self.platform.key:
@@ -37,6 +38,7 @@ class RunState:
     def load(self) -> None:
         self.cache.clear()
         self.completed.clear()
+        self._legacy_completed.clear()
         data = self._read_cache()
         if isinstance(data, dict):
             for key, record in data.items():
@@ -72,9 +74,11 @@ class RunState:
                         elif len(row) == 1 and len(urls_by_name[row[0]]) == 1:
                             [legacy_url] = urls_by_name[row[0]]
                             if "organization" not in self.cache[legacy_url]:
-                                self.completed.add(legacy_url)
+                                self._legacy_completed.add(legacy_url)
             except FileNotFoundError:
                 continue
+        self._legacy_completed.difference_update(self.completed)
+        self.completed.update(self._legacy_completed)
 
     def _read_cache(self):
         paths = [self.cache_path]
@@ -90,23 +94,30 @@ class RunState:
                 break
         return {}
 
-    def lookup(self, name: str, organization: str, *, allow_legacy: bool = False) -> str | None:
+    def lookup(self, name: str, organization: str) -> str | None:
+        if not organization.strip():
+            return None
         matches = [
             url for url, record in self.cache.items()
             if record["name"] == name and record.get("organization") == organization
         ]
         if len(matches) == 1:
             return matches[0]
-        if not matches and allow_legacy:
-            legacy = [
-                url for url, record in self.cache.items()
-                if record["name"] == name
-            ]
-            if len(legacy) == 1 and "organization" not in self.cache[legacy[0]]:
-                return legacy[0]
         return None
 
     def remember(self, url: str, name: str, organization: str) -> None:
+        record = self.cache.get(url)
+        if record is not None and "organization" not in record:
+            account = self
+            if not self.is_default_profile:
+                account = RunState(self.root, self.platform)
+                account.load()
+            if url in account._legacy_completed:
+                try:
+                    account.mark_completed(url, record["name"])
+                except OSError:
+                    logger.warning("Could not migrate legacy completion; leaving its cache entry unchanged.")
+                    return
         self.cache[url] = {"name": name, "organization": organization}
         self._write_cache()
 
@@ -130,3 +141,4 @@ class RunState:
         with self.csv_path.open("a", newline="", encoding="utf-8") as handle:
             csv.writer(handle).writerow([name, url])
         self.completed.add(url)
+        self._legacy_completed.discard(url)

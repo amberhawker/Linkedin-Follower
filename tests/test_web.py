@@ -1,0 +1,254 @@
+import csv
+import io
+import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
+
+import pandas as pd
+from fastapi.testclient import TestClient
+from requests import HTTPError
+from starlette.websockets import WebSocketDisconnect
+
+from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
+from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
+from linkedin_follower.web import COOKIE, create_app, input_command, serve
+from linkedin_follower.web_runs import RunManager, RunOptions
+
+ORIGIN = {"Origin": "http://testserver"}
+TODD_URL = "https://www.instagram.com/todd/"
+
+
+class TestChromeInput(TestCase):
+    def test_mouse_move_carries_held_button_for_a_drag(self):
+        event = {"type": "mouse", "kind": "mouseMoved", "x": 35, "y": 40, "button": -1, "buttons": 1}
+        self.assertEqual(input_command(event), (
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": 35, "y": 40, "button": "left", "buttons": 1},
+        ))
+        self.assertEqual(input_command({**event, "buttons": 0}), (
+            "Input.dispatchMouseEvent",
+            {"type": "mouseMoved", "x": 35, "y": 40, "button": "none", "buttons": 0},
+        ))
+
+
+class TestRunManager(IsolatedAsyncioTestCase):
+    async def test_sqlite_errors_do_not_reserve_the_active_run_slot(self):
+        async def finish(*args):
+            return RunResult()
+
+        directory = self.enterContext(TemporaryDirectory())
+        manager = RunManager(Path(directory), finish)
+        self.addAsyncCleanup(manager.close)
+        options = RunOptions("linkedin", "Organization", ["Phone"], "Data Confidence")
+        first = manager.store.new("first", options, 1)
+        second = manager.store.new("second", options, 1)
+
+        with patch.object(manager.store, "update", side_effect=sqlite3.OperationalError("database locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                manager.start(first)
+        self.assertIsNone(manager.run_id)
+        self.assertEqual(manager.store.get("first")["state"], "ready")
+
+        manager.start(first)
+        with patch.object(manager.store, "update", side_effect=sqlite3.OperationalError("database locked")):
+            with self.assertLogs("linkedin_follower.web_runs", level="ERROR"):
+                await manager.task
+        self.assertIsNone(manager.run_id)
+
+        manager.start(second)
+        await manager.task
+        self.assertEqual(manager.store.get("second")["state"], "finished")
+
+
+class TestWeb(TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.client = self.enterContext(TestClient(create_app(
+            self.directory, password="test-only", execute=self.fake_run,
+        )))
+
+    async def fake_run(self, path, options, stop, on_status, live):
+        assert path.is_file()
+        assert options.platform == "instagram"
+        on_status(ProfileStatus(Person("Todd", "Data Ops"), "followed", TODD_URL, "instagram"))
+        on_status(ProfileStatus(Person("Amber", "Data Ops"), "processing", platform="instagram"))
+        await stop.wait()
+        on_status(ProfileStatus(Person("Amber", "Data Ops"), "interrupted", platform="instagram"))
+        return RunResult((TODD_URL,), "cancelled")
+
+    def sign_in(self):
+        return self.client.post("/login", data={"password": "test-only"}, follow_redirects=False)
+
+    @staticmethod
+    def workbook(org="Organization"):
+        file = io.BytesIO()
+        pd.DataFrame({org: ["Data Ops"], "Team": ["Todd, Amber"], "Phone": [123]}).to_excel(file, index=False)
+        return file.getvalue()
+
+    def upload(self):
+        response = self.client.post("/api/runs?platform=instagram&organization_column=Company",
+                                    content=self.workbook("Company"))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["people"], 2)
+        return response.json()["id"]
+
+    def test_auth_requires_cookie_and_rejects_cross_origin(self):
+        self.assertEqual(self.client.get("/api/runs").status_code, 401)
+        self.assertEqual(self.client.post("/api/runs", content=b"worksheet").status_code, 401)
+        self.assertEqual(self.client.post("/login", data={"password": "wrong"}).status_code, 401)
+        response = self.sign_in()
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(COOKIE, response.cookies)
+        self.assertIn("HttpOnly", response.headers["Set-Cookie"])
+        self.assertNotIn("test-only", response.headers["Set-Cookie"])
+        run_id = self.upload()
+        self.assertEqual(self.client.post(f"/api/runs/{run_id}/start", headers={
+            "Origin": "http://unrelated.test",
+        }).status_code, 403)
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect(f"/ws/{run_id}", headers={"Origin": "http://unrelated.test"}):
+                self.fail("Cross-origin socket was accepted.")
+        with self.assertRaises(WebSocketDisconnect):
+            with TestClient(self.client.app).websocket_connect(f"/ws/{run_id}", headers=ORIGIN):
+                self.fail("Unauthenticated socket was accepted.")
+
+    def test_workbook_validation_cleans_up_invalid_uploads(self):
+        self.sign_in()
+        self.assertEqual(self.client.post("/api/runs", content=b"not a workbook").status_code, 422)
+        self.assertEqual(self.client.post("/api/runs", content=self.workbook("Company")).status_code, 422)
+        self.assertEqual(list((self.directory / "web" / "uploads").iterdir()), [])
+        self.upload()
+        self.assertEqual(len(list((self.directory / "web" / "uploads").iterdir())), 1)
+
+    def test_start_stop_events_export_and_history(self):
+        self.sign_in()
+        run_id = self.upload()
+        second_id = self.upload()
+        with self.client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+            self.assertEqual(socket.receive_json()["run"]["state"], "ready")
+            self.assertEqual(self.client.post(f"/api/runs/{run_id}/start").status_code, 202)
+            self.assertEqual(self.client.post(f"/api/runs/{second_id}/start").status_code, 409)
+            while (event := socket.receive_json())["type"] != "status":
+                pass
+            self.assertEqual(event["person"]["name"], "Todd")
+            self.assertEqual(event["status"], "followed")
+            while (event := socket.receive_json())["type"] != "run" or event["run"]["completed"] != 1:
+                pass
+            self.assertEqual(self.client.post(f"/api/runs/{run_id}/stop").status_code, 202)
+            while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
+                pass
+            self.assertEqual(event["run"]["completed"], 1)
+        result = self.client.get(f"/api/runs/{run_id}/results.csv")
+        self.assertIn(f"Todd,Data Ops,instagram,followed,{TODD_URL}", result.text)
+        self.assertIn("Amber,Data Ops,instagram,interrupted,", result.text)
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run)) as restarted:
+            restarted.post("/login", data={"password": "test-only"})
+            runs = restarted.get("/api/runs").json()
+            self.assertIsNone(runs["active"])
+            self.assertEqual({run["id"]: run["state"] for run in runs["runs"]},
+                             {second_id: "ready", run_id: "cancelled"})
+
+    def test_passwordless_serving_requires_explicit_loopback(self):
+        with patch.dict("os.environ", {"HATZ_API_KEY": "fake"}, clear=True), patch(
+            "linkedin_follower.web.uvicorn.run"
+        ) as launch:
+            with self.assertRaises(SystemExit):
+                serve([])
+            with self.assertRaises(SystemExit):
+                serve(["--host", "0.0.0.0"])
+            self.assertEqual(serve(["--host", "127.0.0.1"]), 0)
+            self.assertEqual(launch.call_args.kwargs["host"], "127.0.0.1")
+
+    def test_discovery_auth_precedes_json_parsing_and_limits_body(self):
+        headers = {"Content-Type": "application/json"}
+        self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 401)
+        self.sign_in()
+        self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 422)
+        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * (32 * 1024))
+        response = self.client.post("/api/discover", content=iter(chunks), headers=headers)
+        self.assertEqual(response.status_code, 413)
+
+    def test_company_discovery_previews_and_starts_saved_matches(self):
+        matches = [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/"),
+            DiscoveredProfile("Amber", "Acme", "Talent Partner", "https://www.linkedin.com/in/amber/"),
+        ]
+        discover = AsyncMock(return_value=matches)
+
+        async def execute(path, options, stop, on_status, live, *, discovered):
+            self.assertFalse(path.exists())
+            self.assertEqual(options.platform, "linkedin")
+            for profile in discovered:
+                on_status(ProfileStatus(Person(profile.name, profile.organization), "sent_request",
+                                        profile.url, "linkedin"))
+            return RunResult(tuple(profile.url for profile in discovered))
+
+        runner = AsyncMock(side_effect=execute)
+        fields = {"company": "Acme", "roles": ["recruiter", "talent partner"], "location": "Toronto", "limit": 2}
+        with TestClient(create_app(self.directory, password="test-only", execute=runner, discover=discover)) as client:
+            self.assertEqual(client.post("/api/discover", json=fields).status_code, 401)
+            client.post("/login", data={"password": "test-only"})
+            self.assertEqual(client.post("/api/discover", json={**fields, "roles": []}).status_code, 422)
+            response = client.post("/api/discover", json=fields)
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["people"], 2)
+            run_id = response.json()["id"]
+            discover.assert_awaited_once_with(CompanySearch("Acme", ("recruiter", "talent partner"), "Toronto", 2))
+            runner.assert_not_awaited()
+        with TestClient(create_app(self.directory, password="test-only", execute=runner, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            with client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+                self.assertEqual([socket.receive_json()["profile"]["name"] for _ in matches], ["Todd", "Amber"])
+                self.assertEqual(socket.receive_json()["run"]["state"], "ready")
+                self.assertEqual(client.post(f"/api/runs/{run_id}/start").status_code, 202)
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "finished":
+                    pass
+                self.assertEqual(event["run"]["completed"], 2)
+            self.assertIn(matches[1].url, client.get(f"/api/runs/{run_id}/results.csv").text)
+        runner.assert_awaited_once()
+        self.assertEqual(runner.call_args.kwargs["discovered"], matches)
+        discover.assert_awaited_once()
+
+    def test_company_discovery_reports_hatz_api_failure(self):
+        self.sign_in()
+        with patch.dict("os.environ", {"HATZ_API_KEY": "test"}), patch(
+            "linkedin_follower.web_runs.SearchScraper.iter_profile_batches",
+            return_value=[[{"href": "https://www.linkedin.com/in/todd/"}]],
+        ), patch("linkedin_follower.hatz.rq.post") as post:
+            post.return_value.raise_for_status.side_effect = HTTPError("401 Unauthorized")
+            response = self.client.post("/api/discover", json={"company": "Acme", "roles": ["recruiter"]})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Hatz", response.json()["detail"])
+        self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
+
+    def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
+        todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+        amber = DiscoveredProfile("Amber", "Acme", "Recruiter", "https://www.linkedin.com/in/amber/")
+
+        async def execute(path, options, stop, on_status, live, *, discovered):
+            profile = discovered[0]
+            on_status(ProfileStatus(Person(profile.name, profile.organization), "sent_request",
+                                    profile.url, "linkedin"))
+            await stop.wait()
+            return RunResult((profile.url,), "cancelled")
+
+        discover = AsyncMock(return_value=[todd, amber])
+        with TestClient(create_app(self.directory, password="test-only", execute=execute, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            run_id = client.post("/api/discover", json={"company": "Acme", "roles": ["recruiter"]}).json()["id"]
+            with client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
+                self.assertEqual(client.post(f"/api/runs/{run_id}/start").status_code, 202)
+                while (event := socket.receive_json())["type"] != "status":
+                    pass
+                self.assertEqual(client.post(f"/api/runs/{run_id}/stop").status_code, 202)
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
+                    pass
+            response = client.get(f"/api/runs/{run_id}/results.csv")
+            self.assertEqual(response.status_code, 200)
+            rows = list(csv.DictReader(io.StringIO(response.text)))
+            self.assertEqual([(row["name"], row["status"], row["url"]) for row in rows], [
+                ("Todd", "sent_request", todd.url), ("Amber", "matched", amber.url),
+            ])
