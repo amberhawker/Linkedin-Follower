@@ -109,7 +109,7 @@ def cross_platform_match(search, verify, platform, seed, role, stopped):
             match = verify(platform, candidate, role, url)
             if match and not stopped():
                 name, title = match
-                if (name.casefold(), title.casefold()) == (seed.name.casefold(), seed.role.casefold()):
+                if name.casefold() == seed.name.casefold():
                     return DiscoveredProfile(name, seed.organization, title, url, platform.key, seed.person_key)
     return None
 
