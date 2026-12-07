@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import secrets
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -23,9 +24,10 @@ from websockets.exceptions import ConnectionClosed
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.web_access import CloudflareAccess
 from linkedin_follower.web_runs import (
-    MAX_UPLOAD, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
+    MAX_UPLOAD, VERBOSE_LIMIT, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
 )
 from linkedin_follower.web_storage import UserStorage
 
@@ -42,12 +44,23 @@ class DiscoveryJob:
     stop: Event = field(default_factory=Event)
     state: str = "searching"
     searched: int = 0
+    rejected: int = 0
     matches: list = field(default_factory=list)
     run: dict | None = None
     error: str | None = None
+    log: deque = field(default_factory=lambda: deque(maxlen=100))
+    verbose: deque = field(default_factory=lambda: deque(maxlen=VERBOSE_LIMIT))
+    log_count: int = 0
+
+    def add_log(self, message, verbose):
+        if self.state == "searching" and not self.stop.is_set():
+            self.log_count += 1
+            buffer = self.verbose if verbose else self.log
+            buffer.append({"id": self.log_count, "message": message[:1000], "verbose": verbose})
 
     def view(self):
         return {"id": self.id, "state": self.state, "searched": self.searched,
+                "rejected": self.rejected, "log": sorted((*self.log, *self.verbose), key=lambda line: line["id"]),
                 "profiles": [asdict(profile) for profile in self.matches],
                 "run": self.run, "error": self.error}
 
@@ -344,17 +357,24 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id())
         loop = asyncio.get_running_loop()
 
-        def progress(searched, matches):
+        def progress(searched, matches, rejected=0):
             if job.state == "searching" and not job.stop.is_set():
-                job.searched, job.matches = searched, matches
+                job.searched, job.matches, job.rejected = searched, matches, rejected
 
         async def find():
+            verbose_token = sink.set(lambda message: loop.call_soon_threadsafe(job.add_log, message, True))
+            progress_token = progress_sink.set(lambda message: loop.call_soon_threadsafe(job.add_log, message, False))
             try:
                 matches = await discover(query, stop_check=job.stop.is_set,
                                          progress=lambda *args: loop.call_soon_threadsafe(progress, *args))
                 if not job.stop.is_set():
                     job.matches = matches
-                    job.run = save_discovery(current, query, owner, matches) if matches else None
+                    if matches:
+                        job.run = save_discovery(current, query, owner, matches)
+                        for line in job.log:
+                            current.store.add_event(job.run["id"], {"type": "log", "message": line["message"]})
+                        for line in job.verbose:
+                            current.store.add_verbose(job.run["id"], line["message"])
                     job.state = "ready" if matches else "empty"
             except Exception as exc:
                 logger.warning("People search failed (%s).", type(exc).__name__)
@@ -362,6 +382,8 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                     job.error = str(exc) if isinstance(exc, HatzProfileMatchError) else "People search failed. Try again."
                     job.state = "failed"
             finally:
+                progress_sink.reset(progress_token)
+                sink.reset(verbose_token)
                 lock.release()
 
         app.state.discovery_task = asyncio.create_task(find())

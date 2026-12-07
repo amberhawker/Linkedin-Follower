@@ -139,6 +139,44 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_people_search_shows_progress_and_hides_diagnostics_until_verbose(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const lines = [];
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute(name, value) { this[name] = value; }, getContext() {},
+                elements: {}, value: id === 'source' ? 'company' : '',
+                prepend(line) { lines.unshift(line); },
+                querySelectorAll(selector) {
+                    return lines.filter(line => (line.className === 'verbose-line') === (selector === '.verbose-line'));
+                },
+            };
+            const context = vm.createContext({document: {getElementById: get, createElement: () => ({})}});
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            vm.runInContext(`
+                const job = {id: 'job', state: 'searching', searched: 4, rejected: 3, profiles: [], log: [
+                    {id: 1, message: 'Searching Brave API…', verbose: false},
+                    {id: 2, message: 'Brave API · request details', verbose: true},
+                ]};
+                showDiscovery(job);
+                showDiscovery(job);
+            `, context);
+            assert.equal(get('summary').textContent, 'Total · 4 searched · 0 found · 3 rejected');
+            assert.equal(get('verbose').disabled, false);
+            assert.equal(lines.length, 2);
+            assert.equal(lines[1].textContent, 'Searching Brave API…');
+            assert.notEqual(lines[1].hidden, true);
+            assert.equal(lines[0].hidden, true);
+            get('verbose').click();
+            assert.equal(get('verbose')['aria-pressed'], 'true');
+            assert.equal(lines[0].hidden, false);
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_other_users_active_run_does_not_block_admin_people_search(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');

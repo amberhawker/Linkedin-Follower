@@ -13,6 +13,7 @@ let multiUser = false;
 let otherRunIds = new Set();
 let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
 let discovery = null;
+let discoveryVerbose = false;
 
 async function api(path, options) {
     const response = await fetch(path, options);
@@ -71,7 +72,8 @@ function render() {
             failed: 'Search failed', cancelled: 'Search cancelled'})[discovery.state] ?? 'Ready';
         byId('run-platform').textContent = 'linkedin';
         byId('run-count').textContent = count;
-        byId('summary').textContent = `Total · ${count}`;
+        byId('summary').textContent = `Total · ${count}` +
+            (discovery.rejected == null ? '' : ` · ${discovery.rejected} rejected`);
     }
     byId('run-state').setAttribute('data-state', discovery && isCompany ? discovery.state : (run?.state ?? 'idle'));
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
@@ -92,8 +94,8 @@ function render() {
     byId('login-status').textContent = login ? `${login} login required` : '';
     byId('placeholder').textContent = finding ? 'Chrome opens after Start' :
         run?.state === 'failed' ? 'Run failed. See Event log.' : 'Chrome opens when you start a run';
-    byId('verbose').disabled = !run || run.owned === false;
-    byId('verbose').setAttribute('aria-pressed', String(verboseRuns.has(run?.id)));
+    byId('verbose').disabled = !discovery && (!run || run.owned === false);
+    byId('verbose').setAttribute('aria-pressed', String(discovery ? discoveryVerbose : verboseRuns.has(run?.id)));
 }
 
 function appendLog(message, verbose = false) {
@@ -101,7 +103,7 @@ function appendLog(message, verbose = false) {
     line.textContent = message;
     if (verbose) {
         line.className = 'verbose-line';
-        line.hidden = !verboseRuns.has(run?.id);
+        line.hidden = !(discovery ? discoveryVerbose : verboseRuns.has(run?.id));
     }
     byId('log').prepend(line);
     const lines = byId('log').querySelectorAll(verbose ? '.verbose-line' : 'li:not(.verbose-line)');
@@ -249,6 +251,12 @@ function select(item) {
 }
 
 byId('verbose').addEventListener('click', () => {
+    if (discovery) {
+        discoveryVerbose = !discoveryVerbose;
+        for (const line of byId('log').querySelectorAll('.verbose-line')) line.hidden = !discoveryVerbose;
+        render();
+        return;
+    }
     if (!run || run.owned === false) return;
     const enabled = !verboseRuns.has(run.id);
     if (enabled) verboseRuns.add(run.id);
@@ -336,7 +344,8 @@ companySearch.addEventListener('submit', event => {
         location: fields.get('location'),
         limit: Number(fields.get('limit')),
     };
-    discovery = {state: 'searching', searched: 0, profiles: []};
+    discoveryVerbose = false;
+    discovery = {state: 'searching', searched: 0, rejected: 0, profiles: []};
     select(null);
     history.value = '';
     history.title = '';
@@ -354,6 +363,7 @@ companySearch.addEventListener('submit', event => {
             }
             if (discovery.state === 'ready') {
                 const item = await listRuns(discovery.run.id);
+                if (item && discoveryVerbose) verboseRuns.add(item.id);
                 discovery = null;
                 dirty = false;
                 select(item);
@@ -376,7 +386,11 @@ companySearch.addEventListener('submit', event => {
 });
 
 function showDiscovery(job) {
+    const lastLog = discovery?.log?.at(-1)?.id ?? 0;
     discovery = job;
+    for (const line of job.log ?? []) {
+        if (line.id > lastLog) appendLog(line.message, line.verbose);
+    }
     if (job.state === 'cancelled') {
         profiles.clear();
         byId('profiles').replaceChildren();

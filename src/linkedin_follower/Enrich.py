@@ -11,6 +11,7 @@ from typing import Literal
 import pandas as pd
 
 from linkedin_follower.discovery import DiscoveredProfile
+from linkedin_follower.hatz import HatzTransientProfileMatchError
 from linkedin_follower.platforms import PLATFORMS
 from linkedin_follower.run_debug import debug
 from linkedin_follower.setup import LoginRequiredError
@@ -123,13 +124,25 @@ class Enrichinator:
             url = None
             if options:
                 started = monotonic()
-                chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
+                skipped = False
+                try:
+                    chosen = await asyncio.to_thread(self.hatz.chud_ai, options, name, org, platform=self.platform)
+                except HatzTransientProfileMatchError as exc:
+                    debug("Hatz · skipped %s (%s) · %s", name, org, exc)
+                    chosen = None
+                    skipped = True
                 if search_stopped():
                     continue
                 url = self.platform.profile_url(chosen) if chosen else None
                 candidates = {self.platform.profile_url(result.get("href") or "") for result in options}
                 if url not in candidates:
                     url = None
+                if not skipped:
+                    for candidate in options:
+                        candidate_url = self.platform.profile_url(candidate.get("href") or "")
+                        if candidate_url and candidate_url != url:
+                            debug("Hatz · rejected %s · %s · %s", name, candidate_url,
+                                  "not selected" if url else "no verified match")
                 debug("Hatz · %s · %s · %.2fs", name, url or "no verified match", monotonic() - started)
             if url is None:
                 emit(ProfileStatus(person, "no_match", platform=selected))
