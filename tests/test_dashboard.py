@@ -38,6 +38,7 @@ class TestDashboard(TestCase):
                 assert.equal(get('source').value, 'company');
                 assert.equal(company.company.value, 'Acme');
                 assert.equal(company.platform.value, 'all');
+                assert.equal(get('summary').textContent, 'Total · 2 people · 1 done');
                 get('source').value = 'workbook';
                 get('source').change();
                 assert.equal(get('setup').hidden, false);

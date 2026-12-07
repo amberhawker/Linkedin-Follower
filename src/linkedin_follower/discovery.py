@@ -43,6 +43,11 @@ class DiscoveredProfile:
     role: str
     url: str
     platform: str = LINKEDIN.key
+    seed_key: str | None = None
+
+    @property
+    def person_key(self) -> str:
+        return self.seed_key or f"{self.platform}:{self.url}"
 
 
 def find_person_profile(search, hatz, platform, name, organization, stopped):
@@ -105,7 +110,7 @@ def cross_platform_match(search, verify, platform, seed, role, stopped):
             if match and not stopped():
                 name, title = match
                 if (name.casefold(), title.casefold()) == (seed.name.casefold(), seed.role.casefold()):
-                    return DiscoveredProfile(name, seed.organization, title, url, platform.key)
+                    return DiscoveredProfile(name, seed.organization, title, url, platform.key, seed.person_key)
     return None
 
 

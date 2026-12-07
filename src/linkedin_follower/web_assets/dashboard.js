@@ -54,7 +54,7 @@ function render() {
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
     byId('run-count').textContent = run
-        ? (run.options.platform === 'all' && !run.options.company_search
+        ? (run.options.platform === 'all'
             ? `${run.completed} profiles done` : `${run.completed}/${run.people} done`)
         : '0 done';
     byId('run-state').textContent = run?.state === 'queued' ? `Queue #${run.queue_position}` :

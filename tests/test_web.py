@@ -458,6 +458,19 @@ class TestWeb(TestCase):
             self.assertEqual(job["platform"], "all")
             self.assertEqual(job["profiles"][0]["platform"], "instagram")
 
+    def test_discovery_receipt_counts_linked_profiles_once_and_keeps_distinct_namesakes(self):
+        first = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+        linked = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL, "instagram", first.person_key)
+        namesake = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/other-todd/")
+        discover = AsyncMock(return_value=[first, linked, namesake])
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discover", json={"company": "Acme", "roles": ["Recruiter"], "platform": "all"})
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["people"], 2)
+            csv_text = client.get(f"/api/runs/{response.json()['id']}/results.csv").text
+            self.assertEqual(len(list(csv.DictReader(io.StringIO(csv_text)))), 3)
+
     def test_transient_hatz_outage_is_an_error_in_both_discovery_endpoints(self):
         self.sign_in()
         fields = {"company": "Acme", "roles": ["recruiter"]}

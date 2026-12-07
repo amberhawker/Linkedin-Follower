@@ -370,15 +370,15 @@ class TestDiscovery(TestCase):
             options = CompanySearch("Acme", ("Recruiter",), limit=1, platform="all")
             self.assertEqual(discover_profiles(search, hatz, options), [
                 DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
-                DiscoveredProfile("Todd", "Acme", "Recruiter", instagram, "instagram"),
-                DiscoveredProfile("Todd", "Acme", "Recruiter", extra, "extra"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", instagram, "instagram", f"linkedin:{TODD}"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", extra, "extra", f"linkedin:{TODD}"),
             ])
         self.assertEqual([call.kwargs["platform"] for call in search.iter_profile_batches.call_args_list],
                          [LINKEDIN, INSTAGRAM, adapter])
 
     def test_cross_platform_match_rechecks_role_location_name_and_verified_title(self):
-        wrong_title = {"href": "https://www.instagram.com/other-todd/", "title": "Todd, Recruiting Coordinator"}
-        wrong_location = {"href": "https://www.instagram.com/not-toronto/", "title": "Todd, New York"}
+        wrong_title = {"href": "https://www.instagram.com/other_todd/", "title": "Todd, Recruiting Coordinator"}
+        wrong_location = {"href": "https://www.instagram.com/not_toronto/", "title": "Todd, New York"}
         correct = {"href": "https://www.instagram.com/todd/", "title": "Todd, Recruiter, Toronto"}
         search, hatz = Mock(), Mock()
         search.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[wrong_title, wrong_location], [correct]]]
@@ -388,7 +388,7 @@ class TestDiscovery(TestCase):
         options = CompanySearch("Acme", ("Recruit",), "Toronto", 1, "all")
         self.assertEqual(discover_profiles(search, hatz, options), [
             DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
-            DiscoveredProfile("Todd", "Acme", "Recruiter", correct["href"], "instagram"),
+            DiscoveredProfile("Todd", "Acme", "Recruiter", correct["href"], "instagram", f"linkedin:{TODD}"),
         ])
         for candidate in (wrong_title, wrong_location, correct):
             hatz.verify_company_profile.assert_any_call(candidate, "Acme", "Recruit", "Toronto", platform=INSTAGRAM)

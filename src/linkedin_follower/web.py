@@ -320,7 +320,8 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
 
     def save_discovery(current, query, owner, matches):
         options = RunOptions(query.platform, "Organization", ["Phone"], "Data Confidence", asdict(query))
-        run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
+        people = len({match.person_key for match in matches})
+        run = current.store.new(upload_id(), options, people, discovered=matches, owner=owner)
         return run_view(current, run, owner)
 
     @app.post("/api/discover", status_code=201)
