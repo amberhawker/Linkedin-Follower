@@ -76,6 +76,8 @@ I use Docker Compose 2.30.0 or newer and leave `WEB_PASSWORD` unquoted in `.env`
 
 Compose keeps my Chrome login and run history in named volumes. For Tailscale I add `FOLLOWER_BIND_IP=YOUR_TAILSCALE_IP` to `.env` and open `http://YOUR_TAILSCALE_IP:8765` instead. I keep it off the public internet.
 
+I set `WEB_TRUSTED_PROXIES` (or `serve --trusted-proxies`) to the peer IP the app actually sees: the host's IP for a host-network proxy hitting the published port, or the proxy container's IP or Compose network subnet for a proxy on that network. I keep `WEB_PASSWORD` set, have the proxy preserve `Host` and set `X-Forwarded-Proto`, and only use `*` when the port is private and only trusted proxies can reach it.
+
 ## Hacking on it
 
 Facebook and Twitter/X aren't supported yet. Add a `Platform` adapter in `src/linkedin_follower/platforms/` and register it in `PLATFORMS`. To embed the worker, `Enrichinator.run_parallel()` accepts a stop event and a per-item callback and returns a `RunResult` with completed URLs and any stop reason.

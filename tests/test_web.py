@@ -10,6 +10,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
 import pandas as pd
+import uvicorn
 from fastapi.testclient import TestClient
 from requests import HTTPError
 from starlette.websockets import WebSocketDisconnect
@@ -281,6 +282,43 @@ class TestWeb(TestCase):
                 serve(["--host", "0.0.0.0"])
             self.assertEqual(serve(["--host", "127.0.0.1"]), 0)
             self.assertEqual(launch.call_args.kwargs["host"], "127.0.0.1")
+
+    def proxy_client(self, args=(), **env):
+        config = {"WEB_PASSWORD": "test-only", "HATZ_API_KEY": "fake", **env}
+        with patch.dict("os.environ", config, clear=True), patch("linkedin_follower.web.uvicorn.run") as launch:
+            self.assertEqual(serve(["--state-dir", str(self.directory), *args]), 0)
+        app = uvicorn.Config(*launch.call_args.args, **launch.call_args.kwargs)
+        app.load()
+        return TestClient(app.loaded_app, base_url="http://dashboard.test", client=("172.21.0.1", 12345))
+
+    def test_trusted_proxy_enables_https_login_and_websocket(self):
+        headers = {"Origin": "https://dashboard.test", "X-Forwarded-Proto": "https"}
+        with self.proxy_client(WEB_TRUSTED_PROXIES="127.0.0.1,172.21.0.0/16") as client:
+            response = client.post("/login", data={"password": "test-only"}, headers=headers, follow_redirects=False)
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("; Secure", response.headers["Set-Cookie"])
+
+            # The proxy's upstream hop is cleartext; the browser sends its Secure cookie to the HTTPS proxy.
+            headers["Cookie"] = f"{COOKIE}={response.cookies[COOKIE]}"
+            ready = client.post("/api/runs", content=self.workbook(), headers=headers)
+            self.assertEqual(ready.status_code, 201)
+            run_id = ready.json()["id"]
+            with client.websocket_connect(f"ws://dashboard.test/ws/{run_id}", headers=headers) as socket:
+                self.assertEqual(socket.receive_json()["run"]["state"], "ready")
+
+    def test_untrusted_proxy_headers_are_ignored(self):
+        headers = {"Origin": "https://dashboard.test", "X-Forwarded-Proto": "https"}
+        for args, env in (
+            ([], {}),
+            ([], {"WEB_TRUSTED_PROXIES": ""}),
+            (["--trusted-proxies", "127.0.0.1"], {"WEB_TRUSTED_PROXIES": "*"}),
+        ):
+            with self.subTest(args=args, env=env), self.proxy_client(args, **env) as client:
+                self.assertEqual(client.post("/login", data={"password": "test-only"}, headers=headers).status_code, 403)
+                response = client.post("/login", data={"password": "test-only"},
+                                       headers={**headers, "Origin": "http://dashboard.test"}, follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertNotIn("; Secure", response.headers["Set-Cookie"])
 
     def test_discovery_auth_precedes_json_parsing_and_limits_body(self):
         headers = {"Content-Type": "application/json"}

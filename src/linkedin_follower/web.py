@@ -429,6 +429,8 @@ def serve(argv):
     parser = argparse.ArgumentParser(prog="run.py serve", description="Run the local Follower dashboard.")
     parser.add_argument("--host", default=os.getenv("WEB_HOST"), help="bind address (default: 127.0.0.1)")
     parser.add_argument("--port", default=os.getenv("WEB_PORT", "8765"), type=int)
+    parser.add_argument("--trusted-proxies", default=os.getenv("WEB_TRUSTED_PROXIES", ""),
+                        help="trusted proxy IPs or CIDRs, comma-separated, or * (default: disabled)")
     parser.add_argument("--state-dir", type=Path, default=Path("data"))
     parser.add_argument("--chrome-path", type=Path, default=os.getenv("CHROME_PATH"))
     parser.add_argument("--profile-dir", type=Path, default=os.getenv("CHROME_PROFILE_DIR"))
@@ -445,5 +447,7 @@ def serve(argv):
     state_dir = args.state_dir.expanduser()
     app = create_app(state_dir, password=password, execute=real_runner(state_dir, args.chrome_path, args.profile_dir),
                      default_platform=default_platform)
-    uvicorn.run(app, host=args.host or "127.0.0.1", port=args.port, proxy_headers=False, access_log=False, ws_max_size=8192)
+    trusted_proxies = args.trusted_proxies.strip()
+    uvicorn.run(app, host=args.host or "127.0.0.1", port=args.port, proxy_headers=bool(trusted_proxies),
+                forwarded_allow_ips=trusted_proxies, access_log=False, ws_max_size=8192)
     return 0
