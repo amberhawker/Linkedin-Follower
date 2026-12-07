@@ -30,12 +30,17 @@ function pretty(value) {
     return value ? value.replaceAll('_', ' ') : '—';
 }
 
+function hasActiveRun() {
+    return active !== null || run?.state === 'running' || run?.state === 'stopping';
+}
+
 function render() {
     const isCompany = source.value === 'company';
     const finding = discovery?.state === 'searching';
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
-    byId('validate').disabled = byId('discover').disabled = pending;
+    byId('validate').disabled = pending;
+    byId('discover').disabled = pending || hasActiveRun();
     byId('discover').textContent = finding ? 'Searching…' : 'Find people';
     byId('cancel-search').hidden = !finding;
     byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
@@ -307,7 +312,8 @@ setup.addEventListener('submit', event => {
 });
 companySearch.addEventListener('submit', event => {
     event.preventDefault();
-    if (pending) return;
+    if (pending || hasActiveRun()) return;
+    const previous = run;
     const fields = new FormData(companySearch);
     const options = {
         company: fields.get('company'),
@@ -335,10 +341,20 @@ companySearch.addEventListener('submit', event => {
                 discovery = null;
                 dirty = false;
                 select(item);
+            } else if (discovery.state === 'empty') {
+                byId('notice').textContent = 'No matching LinkedIn profiles found.';
+            } else if (discovery.state === 'cancelled') {
+                byId('notice').textContent = 'Search cancelled.';
             }
         } catch (error) {
             if (discovery) showDiscovery({...discovery, state: 'failed'});
             throw error;
+        } finally {
+            if (discovery && previous) {
+                discovery = null;
+                history.value = previous.id;
+                select(previous);
+            }
         }
     });
 });
