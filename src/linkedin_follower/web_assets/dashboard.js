@@ -168,9 +168,10 @@ async function listRuns(selected, refresh = false) {
     history.replaceChildren(new Option('No run', ''));
     for (const item of result.runs) {
         const owner = item.owned === false ? ` · ${item.owner}` : '';
-        history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}${owner}`, item.id));
+        history.add(new Option(`${pretty(item.state)} · ${item.options.platform} · ${item.created}${owner}`, item.id));
     }
     history.value = id ?? '';
+    history.title = history.selectedOptions?.[0]?.textContent ?? '';
     return result.runs.find(item => item.id === id) ?? null;
 }
 

@@ -64,7 +64,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover:not(:disabled), button.primary:active:not(:disabled) { background: var(--accent-hover); }
 button:disabled { background: #edf0eb; color: #748075; border-color: var(--line); cursor: not-allowed; }
 button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible {
+input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, .table:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 3px;
 }
 .actions, .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -91,9 +91,9 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 #notice:empty { margin-top: 0; }
 .wide { grid-column: 1 / -1; }
 .table, #log { max-height: 300px; overflow: auto; }
-table { border-collapse: collapse; width: 100%; text-align: left; font-size: 13px; }
+table { border-collapse: collapse; width: 100%; min-width: 520px; text-align: left; font-size: 13px; }
 th, td { padding: 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-th { background: var(--subtle); color: var(--muted); position: sticky; top: 0; font-size: 12px; font-weight: 600; }
+th { background: var(--subtle); color: var(--muted); position: sticky; top: 0; font-size: 12px; font-weight: 600; white-space: nowrap; }
 td:first-child { font-weight: 550; }
 th:last-child, td:last-child { text-align: right; }
 tbody tr:last-child td { border-bottom: 0; }

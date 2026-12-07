@@ -127,7 +127,7 @@ def dashboard(default_platform):
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
         <button id="recheck" disabled>Recheck login</button></div></section>
         <section class="wide" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading">Profiles</h2><span class="hint">Review your matches</span></div>
-        <div class="table"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
+        <div class="table" role="region" aria-label="Profiles table" tabindex="0"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div>
         <p class="empty-state" id="profiles-empty">Validate a workbook or find people to see profiles here.</p>
         <footer id="summary">Total · 0 people · 0 done</footer></section>
