@@ -240,7 +240,7 @@ function select(item) {
     byId('profiles').replaceChildren();
     byId('log').replaceChildren();
     discoveryLogVisible = false;
-    if (item && item.owned !== false) lastRunSelection = item;
+    if (item) lastRunSelection = item;
     render();
     if (!item || item.owned === false) return;
     const url = new URL(`/ws/${item.id}`, location.href);

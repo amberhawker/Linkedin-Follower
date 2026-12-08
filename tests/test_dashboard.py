@@ -408,6 +408,10 @@ class TestDashboard(TestCase):
                 assert.deepEqual(requests, ['/api/runs', '/api/discovery-jobs']);
                 assert.equal(get('history').value, '');
                 assert.equal(get('run-state').textContent, 'No matches');
+                get('source').value = 'workbook';
+                get('source').change();
+                await tick();
+                assert.equal(get('history').value, other.id);
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
