@@ -151,8 +151,8 @@ def dashboard(default_platform):
         <div class="actions run-actions"><button class="primary" type="button" id="start" disabled>Start run</button>
         <button type="button" id="stop" disabled>Stop</button></div></div>
         <p id="discovery-start-note" hidden>Start run saves these URLs for later runs and opens profiles in your
-        Chrome, skipping profiles already completed. It tries to send a connection request on LinkedIn or
-        follow on Instagram. Nothing is sent before you start the run.</p></section>
+        Chrome, skipping profiles already completed. It tries each profile's connection, friend, or follow action.
+        Nothing is sent before you start the run.</p></section>
         <section class="wide log-panel" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading"><span class="section-index" aria-hidden="true">04</span>Event log</h2>
         <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
         <p class="empty-state" id="log-empty">Run activity will appear here.</p><ol id="log"></ol></section></div></main>

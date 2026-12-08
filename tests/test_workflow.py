@@ -15,9 +15,11 @@ from linkedin_follower.browser_driver import BrowserSession
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.hatz import HatzTransientProfileMatchError
-from linkedin_follower.platforms import INSTAGRAM, LINKEDIN
+from linkedin_follower.platforms import FACEBOOK, INSTAGRAM, LINKEDIN, TWITTER
+from linkedin_follower.platforms.facebook import RelationshipStatus
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
+from linkedin_follower.platforms.twitter import FollowStatus as TwitterFollowStatus
 from linkedin_follower.run_debug import sink
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import BrowserStartupError, LoginRequiredError, chrome_session, ensure_login, remove_stale_lock
@@ -26,6 +28,9 @@ from linkedin_follower.state import RunState
 TODD = "https://www.linkedin.com/in/todd/"
 AMBER = "https://www.linkedin.com/in/amber/"
 INSTAGRAM_TODD = "https://www.instagram.com/todd/"
+TWITTER_TODD = "https://x.com/todd/"
+FACEBOOK_TODD = "https://www.facebook.com/todd/"
+FACEBOOK_NUMERIC_TODD = "https://www.facebook.com/profile.php?id=123456"
 FEED_URL = LINKEDIN.login_url
 profile_url = LINKEDIN.profile_url
 
@@ -157,6 +162,42 @@ class TestProfiles(TestCase):
         ):
             self.assertIsNone(INSTAGRAM.profile_url(url))
         self.assertIsNone(INSTAGRAM.profile_url(TODD))
+
+    def test_twitter_profile_urls(self):
+        self.assertEqual(TWITTER.profile_url("http://twitter.com/Todd?ref=test"), TWITTER_TODD)
+        self.assertEqual(TWITTER.profile_url("https://mobile.x.com/todd/"), TWITTER_TODD)
+        for url in (
+            "https://x.com/", "https://x.com/home", "https://x.com/login", "https://x.com/i/flow/login",
+            "https://x.com/todd/status/123", "https://x.com/todd/followers", "https://x.com/search?q=todd",
+            "https://x.com/this_name_is_too_long", "https://x.com/todd%2Fbob/",
+            "https://x.com.fake.test/todd/", "https://fake.test/x.com/todd/",
+        ):
+            self.assertIsNone(TWITTER.profile_url(url))
+        self.assertIsNone(TWITTER.profile_url(TODD))
+
+    def test_facebook_profile_urls(self):
+        self.assertEqual(FACEBOOK.profile_url("http://facebook.com/Todd?ref=test"), FACEBOOK_TODD)
+        self.assertEqual(FACEBOOK.profile_url("https://m.facebook.com/todd/"), FACEBOOK_TODD)
+        dotted = "https://www.facebook.com/todd.example/"
+        undotted = "https://www.facebook.com/toddexample/"
+        self.assertEqual(FACEBOOK.profile_url(dotted), undotted)
+        self.assertEqual(FACEBOOK.profile_url(undotted), undotted)
+        for url in (
+            "https://www.facebook.com/profile.php?id=123456&sk=about",
+            "https://www.facebook.com/people/Todd-Example/123456/",
+            "https://www.facebook.com/123456/",
+        ):
+            self.assertEqual(FACEBOOK.profile_url(url), FACEBOOK_NUMERIC_TODD)
+        for url in (
+            "https://www.facebook.com/", "https://www.facebook.com/login/", "https://www.facebook.com/groups/acme/",
+            "https://www.facebook.com/pages/acme/", "https://www.facebook.com/todd/posts/123",
+            "https://www.facebook.com/photo.php?fbid=123", "https://www.facebook.com/reel/123",
+            "https://www.facebook.com/profile.php?name=todd", "https://www.facebook.com/people/todd/not-an-id/",
+            "https://www.facebook.com/todd..example/", "https://www.facebook.com/todd./",
+            "https://facebook.com.fake.test/todd/", "https://fake.test/facebook.com/todd/",
+        ):
+            self.assertIsNone(FACEBOOK.profile_url(url))
+        self.assertIsNone(FACEBOOK.profile_url(TODD))
 
     def test_platform_state_isolated_and_legacy_cache_not_resurrected(self):
         with TemporaryDirectory() as directory:
@@ -301,37 +342,47 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             runner = self.runner(directory, AsyncMock(), [Person("First", "Sales")])
             runner.platform_selection = "all"
-            runner.engine.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": INSTAGRAM_TODD}]]]
-            runner.hatz.chud_ai.side_effect = [TODD, INSTAGRAM_TODD]
-            self.open_platform.side_effect = [
-                Mock(process=AsyncMock(return_value="sent_request")),
-                Mock(process=AsyncMock(return_value="already_following")),
+            urls = (TODD, INSTAGRAM_TODD, TWITTER_TODD, FACEBOOK_TODD)
+            runner.engine.iter_profile_batches.side_effect = [
+                [[{"href": url}]] for url in urls
             ]
-            self.assertEqual(await runner.run_parallel(), RunResult((TODD, INSTAGRAM_TODD)))
+            runner.hatz.chud_ai.side_effect = list(urls)
+            self.open_platform.side_effect = [
+                Mock(process=AsyncMock(return_value=outcome))
+                for outcome in ("sent_request", "already_following", "followed", "connected")
+            ]
+            self.assertEqual(await runner.run_parallel(), RunResult(urls))
+            platforms = (LINKEDIN, INSTAGRAM, TWITTER, FACEBOOK)
             self.assertEqual([call.kwargs["platform"] for call in runner.engine.iter_profile_batches.call_args_list],
-                             [LINKEDIN, INSTAGRAM])
-            for platform, url in ((LINKEDIN, TODD), (INSTAGRAM, INSTAGRAM_TODD)):
+                             list(platforms))
+            for platform, url in zip(platforms, urls):
                 state = runner.state.for_platform(platform)
                 state.load()
                 self.assertEqual(state.lookup("First", "Sales"), url)
                 self.assertIn(url, state.completed)
             self.assertEqual(await runner.run_parallel(), RunResult())
-            self.assertEqual(runner.engine.iter_profile_batches.call_count, 2)
+            self.assertEqual(runner.engine.iter_profile_batches.call_count, 4)
 
     async def test_workbook_url_opens_on_its_own_platform_in_single_and_all_modes(self):
+        platforms = (
+            (INSTAGRAM, INSTAGRAM_TODD, "already_following"),
+            (TWITTER, TWITTER_TODD, "followed"),
+            (FACEBOOK, FACEBOOK_TODD, "connected"),
+        )
         for selection in ("linkedin", "all"):
-            with self.subTest(selection=selection), TemporaryDirectory() as directory:
-                process = AsyncMock(return_value="already_following")
-                runner = self.runner(directory, process)
-                runner.platform_selection = selection
-                path = Path(directory) / "urls.xlsx"
-                pd.DataFrame({"Organization": ["Acme"], "Profiles": [INSTAGRAM_TODD]}).to_excel(path, index=False)
-                runner.input_path = path
-                runner.import_data = lambda: Enrichinator.import_data(runner)
-                self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_TODD,)))
-                process.assert_awaited_once_with(INSTAGRAM_TODD)
-                self.open_platform.assert_awaited_once_with(INSTAGRAM, allow_login_wait=selection == "all")
-                runner.engine.iter_profile_batches.assert_not_called()
+            for platform, url, outcome in platforms:
+                with self.subTest(selection=selection, platform=platform.key), TemporaryDirectory() as directory:
+                    process = AsyncMock(return_value=outcome)
+                    runner = self.runner(directory, process)
+                    runner.platform_selection = selection
+                    path = Path(directory) / "urls.xlsx"
+                    pd.DataFrame({"Organization": ["Acme"], "Profiles": [url]}).to_excel(path, index=False)
+                    runner.input_path = path
+                    runner.import_data = lambda: Enrichinator.import_data(runner)
+                    self.assertEqual(await runner.run_parallel(), RunResult((url,)))
+                    process.assert_awaited_once_with(url)
+                    self.open_platform.assert_awaited_once_with(platform, allow_login_wait=selection == "all")
+                    runner.engine.iter_profile_batches.assert_not_called()
 
     async def test_single_browser_closes_a_profile_before_opening_another(self):
         with TemporaryDirectory() as directory:
@@ -592,6 +643,32 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "Instagram login is required"):
             await ensure_login(page, context, INSTAGRAM)
 
+    async def test_twitter_login_requires_auth_cookie_and_rejects_login_flow(self):
+        page, context = AsyncMock(), AsyncMock()
+        page.url.return_value = TWITTER.login_url
+        context.cookies.return_value = []
+        with self.assertRaisesRegex(RuntimeError, "Twitter login is required"):
+            await ensure_login(page, context, TWITTER)
+        context.cookies.return_value = [SimpleNamespace(name="auth_token", value="token")]
+        await ensure_login(page, context, TWITTER)
+        page.url.return_value = "https://x.com/i/flow/login"
+        with self.assertRaisesRegex(RuntimeError, "Twitter login is required"):
+            await ensure_login(page, context, TWITTER)
+
+    async def test_facebook_login_requires_session_cookies_and_rejects_checkpoint(self):
+        page, context = AsyncMock(), AsyncMock()
+        page.url.return_value = FACEBOOK.login_url
+        context.cookies.return_value = [SimpleNamespace(name="c_user", value="123")]
+        with self.assertRaisesRegex(RuntimeError, "Facebook login is required"):
+            await ensure_login(page, context, FACEBOOK)
+        context.cookies.return_value = [
+            SimpleNamespace(name="c_user", value="123"), SimpleNamespace(name="xs", value="session"),
+        ]
+        await ensure_login(page, context, FACEBOOK)
+        page.url.return_value = "https://www.facebook.com/checkpoint/"
+        with self.assertRaisesRegex(RuntimeError, "Facebook login is required"):
+            await ensure_login(page, context, FACEBOOK)
+
     async def test_instagram_follow_outcomes(self):
         cases = [
             (["not_following", "following"], "followed", 1),
@@ -641,6 +718,81 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
             self.assertEqual(await BrowserSession(stagehand, page, INSTAGRAM).process(INSTAGRAM_TODD), "followed")
         stagehand.act.assert_awaited_once()
+
+    async def test_twitter_follow_outcomes(self):
+        cases = [
+            (["not_following", "following"], "followed", 1),
+            (["not_following", "requested"], "requested", 1),
+            (["following"], "already_following", 0),
+            (["requested"], "requested", 0),
+            (["blocked"], "blocked", 0),
+            (["not_following", "blocked"], "blocked", 1),
+            (["login_required"], "login_required", 0),
+            (["unavailable"], "failed", 0),
+            (["unknown"], "failed", 0),
+            (["not_following", "not_following"], "failed", 1),
+        ]
+        for states, expected, actions in cases:
+            with self.subTest(states=states):
+                page, stagehand = AsyncMock(), AsyncMock()
+                page.url.return_value = TWITTER_TODD
+                stagehand.extract.side_effect = [Mock(data=TwitterFollowStatus(state=state)) for state in states]
+                with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+                    self.assertEqual(await BrowserSession(stagehand, page, TWITTER).process(TWITTER_TODD), expected)
+                self.assertEqual(stagehand.act.await_count, actions)
+                if actions:
+                    stagehand.act.assert_awaited_once_with(TWITTER.action_instruction, page=page)
+
+    async def test_facebook_relationship_outcomes(self):
+        cases = [
+            (["not_connected", "friends"], "connected", 1),
+            (["not_connected", "following"], "connected", 1),
+            (["not_connected", "requested"], "requested", 1),
+            (["friends"], "already_connected", 0),
+            (["following"], "already_connected", 0),
+            (["requested"], "requested", 0),
+            (["blocked"], "blocked", 0),
+            (["not_connected", "blocked"], "blocked", 1),
+            (["login_required"], "login_required", 0),
+            (["unavailable"], "failed", 0),
+            (["unknown", "unknown", "friends"], "connected", 2),
+            (["unknown", "unknown", "unknown", "unknown"], "failed", 3),
+            (["not_connected", "not_connected", "not_connected", "not_connected"], "failed", 3),
+        ]
+        for states, expected, actions in cases:
+            with self.subTest(states=states):
+                page, stagehand = AsyncMock(), AsyncMock()
+                page.url.return_value = FACEBOOK_TODD
+                stagehand.extract.side_effect = [Mock(data=RelationshipStatus(state=state)) for state in states]
+                with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+                    self.assertEqual(await BrowserSession(stagehand, page, FACEBOOK).process(FACEBOOK_TODD), expected)
+                self.assertEqual(stagehand.act.await_count, actions)
+                if actions == 1:
+                    stagehand.act.assert_awaited_once_with(FACEBOOK.action_instruction, page=page)
+
+    async def test_facebook_numeric_profile_initial_redirect_to_username_is_accepted(self):
+        page = AsyncMock()
+        page.url.return_value = FACEBOOK_TODD
+        session = BrowserSession(AsyncMock(), page, FACEBOOK)
+        self.assertEqual(await session._check_redirect(FACEBOOK_NUMERIC_TODD, initial=True), (None, FACEBOOK_TODD))
+        self.assertEqual(await session._check_redirect(FACEBOOK_TODD), (None, FACEBOOK_TODD))
+        self.assertEqual(await session._check_redirect(FACEBOOK_NUMERIC_TODD), ("stale_profile", FACEBOOK_TODD))
+        page.url.return_value = "https://www.facebook.com/other/"
+        self.assertEqual(await session._check_redirect(FACEBOOK_TODD), ("stale_profile", "https://www.facebook.com/other/"))
+
+    async def test_facebook_numeric_profile_locks_to_the_initial_redirect_target(self):
+        page, stagehand = AsyncMock(), AsyncMock()
+        other = "https://www.facebook.com/other/"
+        page.url.side_effect = [FACEBOOK_TODD, other]
+        stagehand.extract.side_effect = [
+            Mock(data=RelationshipStatus(state="not_connected")),
+            Mock(data=RelationshipStatus(state="friends")),
+        ]
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            outcome = await BrowserSession(stagehand, page, FACEBOOK).process(FACEBOOK_NUMERIC_TODD)
+        self.assertEqual(outcome, "stale_profile")
+        stagehand.act.assert_awaited_once()
+        self.assertEqual(stagehand.extract.await_count, 1)
 
     async def test_instagram_workflow_uses_platform_search_and_persists_success(self):
         with TemporaryDirectory() as directory:

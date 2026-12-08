@@ -23,6 +23,14 @@ class Platform(ABC):
     def search_query(self, name: str, organization: str) -> str:
         """Build a search query for a person on this platform."""
 
+    def same_profile(self, requested: str, current: str, *, initial: bool = False) -> bool:
+        """Return whether a browser redirect still represents the requested profile.
+
+        Platforms may allow broader canonicalization only on the initial navigation redirect.
+        """
+        requested_url = self.profile_url(requested)
+        return requested_url is not None and requested_url == self.profile_url(current)
+
     @abstractmethod
     async def is_logged_in(self, page: Page, context: BrowserContext) -> bool:
         """Check whether the current browser session is signed in."""

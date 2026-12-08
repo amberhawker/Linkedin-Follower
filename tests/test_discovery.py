@@ -12,7 +12,7 @@ from requests import ConnectionError, HTTPError, ReadTimeout, Response
 from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles, find_person_profile
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
-from linkedin_follower.platforms import INSTAGRAM, LINKEDIN, PLATFORMS
+from linkedin_follower.platforms import FACEBOOK, INSTAGRAM, LINKEDIN, PLATFORMS, TWITTER
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.search_scraper import SearchScraper
 
@@ -335,7 +335,7 @@ class TestDiscovery(TestCase):
             self.assertIn("People search incomplete: Hatz", logs.output[0])
 
     def test_cli_company_selection_and_mutually_exclusive_workbook_input(self):
-        for platform in ("linkedin", "instagram", "all"):
+        for platform in ("linkedin", "instagram", "twitter", "facebook", "all"):
             with self.subTest(platform=platform):
                 args = parse_args(["--company", "Acme", "--role", "recruiter", "--platform", platform])
                 self.assertEqual(args.company_search.platform, platform)
@@ -359,22 +359,28 @@ class TestDiscovery(TestCase):
 
     def test_company_search_all_checks_every_registered_platform_for_the_matched_person(self):
         instagram = "https://www.instagram.com/todd/"
+        twitter = "https://x.com/todd/"
+        facebook = "https://www.facebook.com/todd/"
         extra = "https://example.test/todd/"
         adapter = SimpleNamespace(key="extra", name="Extra", discovery_site="example.test",
                                   search_query=lambda name, organization: f"example {name} {organization}",
                                   profile_url=lambda url: extra if url == extra else None)
         search, hatz = Mock(), Mock()
-        search.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": instagram}]], [[{"href": extra}]]]
+        search.iter_profile_batches.side_effect = [
+            [[{"href": url}]] for url in (TODD, instagram, twitter, facebook, extra)
+        ]
         hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
         with patch.dict(PLATFORMS, {"extra": adapter}):
             options = CompanySearch("Acme", ("Recruiter",), limit=1, platform="all")
             self.assertEqual(discover_profiles(search, hatz, options), [
                 DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
                 DiscoveredProfile("Todd", "Acme", "Recruiter", instagram, "instagram", f"linkedin:{TODD}"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", twitter, "twitter", f"linkedin:{TODD}"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", facebook, "facebook", f"linkedin:{TODD}"),
                 DiscoveredProfile("Todd", "Acme", "Recruiter", extra, "extra", f"linkedin:{TODD}"),
             ])
         self.assertEqual([call.kwargs["platform"] for call in search.iter_profile_batches.call_args_list],
-                         [LINKEDIN, INSTAGRAM, adapter])
+                         [LINKEDIN, INSTAGRAM, TWITTER, FACEBOOK, adapter])
 
     def test_cross_platform_match_requires_verified_role_location_and_name_not_equal_titles(self):
         wrong_role = {"href": "https://www.instagram.com/other_todd/", "title": "Todd, Engineer"}
@@ -382,9 +388,15 @@ class TestDiscovery(TestCase):
         wrong_name = {"href": "https://www.instagram.com/morgan/", "title": "Morgan, Sr. Recruiter, Toronto"}
         correct = {"href": "https://www.instagram.com/todd/", "title": "Todd, Sr. Recruiter, Toronto"}
         search, hatz = Mock(), Mock()
-        search.iter_profile_batches.side_effect = [
-            [[{"href": TODD}]], [[wrong_role, wrong_location, wrong_name], [correct]],
-        ]
+
+        def batches(query, stop_check=None, *, platform, max_results=5):
+            if platform is LINKEDIN and max_results == 50:
+                return [[{"href": TODD}]]
+            if platform is INSTAGRAM and max_results == 5:
+                return [[wrong_role, wrong_location, wrong_name], [correct]]
+            return []
+
+        search.iter_profile_batches.side_effect = batches
         hatz.verify_company_profile.side_effect = [
             ("Todd", "Senior Recruiter"), None, None, ("Morgan", "Sr. Recruiter"), ("Todd", "Sr. Recruiter"),
         ]
