@@ -28,7 +28,7 @@ class TestDashboard(TestCase):
             get('source').value = 'workbook';
             const options = {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                 stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter']}};
-            const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 1, stopped_platforms: []};
+            const item = {id: 'acme', state: 'ready', options, people: 2, completed: 1, stopped_platforms: []};
             vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
                 document: {getElementById: get}, Option: class {}, WebSocket: class {}, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
@@ -39,9 +39,11 @@ class TestDashboard(TestCase):
                 assert.equal(company.company.value, 'Acme');
                 assert.equal(company.platform.value, 'all');
                 assert.equal(get('summary').textContent, 'Total · 2 people · 1 done');
+                assert.equal(get('discovery-start-note').hidden, false);
                 get('source').value = 'workbook';
                 get('source').change();
                 assert.equal(get('setup').hidden, false);
+                assert.equal(get('discovery-start-note').hidden, true);
                 assert.equal(setup.platform.value, 'instagram');
             });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)

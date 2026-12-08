@@ -125,6 +125,9 @@ def dashboard(default_platform):
         <button id="cancel-search" type="button" hidden>Cancel search</button>
         <button type="button" id="start" disabled>Start</button>
         <button type="button" id="stop" disabled>Stop</button></div>
+        <p id="discovery-start-note" hidden>Start saves these URLs for later runs and opens profiles in your
+        Chrome, skipping profiles already completed. It tries to send a connection request on LinkedIn or
+        follow on Instagram. Nothing is sent before Start.</p>
         <p id="notice" role="status"></p>
         <label>Run history <select id="history"><option value="">No run</option></select></label>
         <a id="export" hidden>Export CSV</a></section>

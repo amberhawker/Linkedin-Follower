@@ -75,6 +75,8 @@ function render() {
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
+    byId('discovery-start-note').hidden = dirty || !isCompany || run?.owned === false ||
+        run?.state !== 'ready' || !run.options.company_search;
     const queued = run?.state === 'queued';
     byId('stop').hidden = finding;
     byId('stop').textContent = queued ? 'Cancel queue' : 'Stop';

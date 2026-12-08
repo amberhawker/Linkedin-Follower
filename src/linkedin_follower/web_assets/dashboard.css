@@ -64,6 +64,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 #clip { position: absolute; left: -10000px; top: 0; width: 1px; height: 1px; opacity: 0; }
 #login-status { margin-top: 6px; color: var(--amber); }
 #screen ~ .actions { margin-top: 8px; }
+#discovery-start-note { margin-top: 10px; }
 #notice { min-height: 1.5em; margin: 5px 0; color: var(--amber); }
 .wide { grid-column: 1 / -1; }
 .receipt { color-scheme: light; background: #fff2d8; color: #22271b; border: 0; border-block: 2px dashed #77735f; }
