@@ -821,7 +821,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
     async def test_redirect_to_different_profile_clears_cache_and_continues(self):
         page = AsyncMock()
-        page.url.side_effect = [AMBER, AMBER]
+        page.url.side_effect = [AMBER, AMBER, AMBER]
         stagehand = AsyncMock()
         stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
         browser = BrowserSession(stagehand, page)
