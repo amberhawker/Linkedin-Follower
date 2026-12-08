@@ -7,6 +7,7 @@ const canvas = byId('chrome');
 const clip = byId('clip');
 const ctx = canvas.getContext('2d');
 const profiles = new Map();
+const runProfileUrls = new Set();
 const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
@@ -53,14 +54,15 @@ function render() {
     }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
+    const allProfilesDone = run?.options.platform === 'all'
+        ? `${run.completed}${previewReady ? `/${runProfileUrls.size}` : ''} profiles done` : null;
     byId('run-count').textContent = run
-        ? (run.options.platform === 'all'
-            ? `${run.completed} profiles done` : `${run.completed}/${run.people} done`)
+        ? allProfilesDone ?? `${run.completed}/${run.people} done`
         : '0 done';
     byId('run-state').textContent = run?.state === 'queued' ? `Queue #${run.queue_position}` :
         run ? pretty(run.state) : 'Idle';
     byId('summary').textContent = run
-        ? `Total · ${run.people} people · ${run.completed} done` +
+        ? `Total · ${run.people} people · ${allProfilesDone ?? `${run.completed} done`}` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
         : 'Total · 0 people · 0 done';
     if (discovery && isCompany) {
@@ -187,6 +189,7 @@ function select(item) {
     control = false;
     clearFrame();
     profiles.clear();
+    runProfileUrls.clear();
     byId('profiles').replaceChildren();
     byId('log').replaceChildren();
     render();
@@ -211,10 +214,15 @@ function select(item) {
             active = event.active;
             previewReady = true;
             break;
-        case 'status': updateProfile(event); break;
+        case 'status':
+            if (event.url) runProfileUrls.add(JSON.stringify([event.platform, event.url]));
+            updateProfile(event);
+            break;
         case 'discovered': {
             const profile = event.profile;
-            updateProfile({person: profile, url: profile.url, platform: profile.platform ?? 'linkedin', status: 'matched'}, profile);
+            const platform = profile.platform ?? 'linkedin';
+            runProfileUrls.add(JSON.stringify([platform, profile.url]));
+            updateProfile({person: profile, url: profile.url, platform, status: 'matched'}, profile);
             break;
         }
         case 'log': appendLog(event.message); break;

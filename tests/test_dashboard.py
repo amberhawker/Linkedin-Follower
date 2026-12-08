@@ -17,6 +17,14 @@ class TestDashboard(TestCase):
                 if (!nodes.has(id)) nodes.set(id, {
                     addEventListener(type, handler) { this[type] = handler; },
                     setAttribute() {}, replaceChildren() {}, add() {},
+                    prepend() {}, querySelectorAll: () => [],
+                    insertRow() {
+                        return {cells: [], insertCell() {
+                            const cell = {replaceChildren() {}, append() {}};
+                            this.cells.push(cell);
+                            return cell;
+                        }};
+                    },
                     getContext: () => ({clearRect() {}}),
                 });
                 return nodes.get(id);
@@ -28,18 +36,34 @@ class TestDashboard(TestCase):
             get('source').value = 'workbook';
             const options = {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                 stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter']}};
-            const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 1, stopped_platforms: []};
+            const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 3, stopped_platforms: []};
             const ready = {...item, id: 'acme-ready', state: 'ready', completed: 0};
+            const single = {...item, id: 'acme-linkedin', completed: 1, options: {...options, platform: 'linkedin'}};
+            let socket;
+            const receive = event => socket.onmessage({data: JSON.stringify(event)});
             vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-                document: {getElementById: get}, Option: class {}, WebSocket: class { close() {} }, URL,
+                document: {getElementById: get, createElement: () => ({})}, Option: class {},
+                WebSocket: class { constructor() { socket = this; } close() {} }, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
-                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [item, ready]})}),
+                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [item, ready, single]})}),
             });
             setImmediate(async () => {
                 assert.equal(get('source').value, 'company');
                 assert.equal(company.company.value, 'Acme');
                 assert.equal(company.platform.value, 'all');
-                assert.equal(get('summary').textContent, 'Total · 2 people · 1 done');
+                for (const platform of ['linkedin', 'instagram']) {
+                    for (const name of ['Amber', 'Todd']) {
+                        const profile = {platform, name, organization: 'Acme', role: 'Recruiter',
+                            url: `https://${platform}.test/${name}`};
+                        receive({type: 'discovered', profile});
+                        receive({type: 'status', person: profile, platform, url: profile.url, status: 'queued'});
+                    }
+                }
+                receive({type: 'status', person: {name: 'No match', organization: 'Acme'},
+                    platform: 'linkedin', status: 'no_match'});
+                receive({type: 'run', run: item, active: null});
+                assert.equal(get('summary').textContent, 'Total · 2 people · 3/4 profiles done');
+                assert.equal(get('run-count').textContent, '3/4 profiles done');
                 assert.equal(get('discovery-start-note').hidden, true);
                 get('history').value = ready.id;
                 await get('history').onchange();
@@ -51,6 +75,10 @@ class TestDashboard(TestCase):
                 assert.equal(get('setup').hidden, false);
                 assert.equal(get('discovery-start-note').hidden, true);
                 assert.equal(setup.platform.value, 'instagram');
+                get('history').value = single.id;
+                await get('history').onchange();
+                assert.equal(get('summary').textContent, 'Total · 2 people · 1 done');
+                assert.equal(get('run-count').textContent, '1/2 done');
             });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
