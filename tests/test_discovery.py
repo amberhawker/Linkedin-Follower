@@ -227,9 +227,13 @@ class TestDiscovery(TestCase):
                      "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"
                      "Alex Grekaner – Senior Software Engineer at Tailscale | LinkedIn",
         }
+        emoji_glued = {
+            "href": "https://www.linkedin.com/in/engineer/",
+            "title": "Avery Pennarun - Tailscale | LinkedIn🚀 Roberto Caputo - Software Engineer | LinkedIn",
+        }
         clean = {"href": "https://www.linkedin.com/in/robertocaputo/",
                  "title": "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"}
-        search.engine.text = Mock(side_effect=[[glued], [clean]])
+        search.engine.text = Mock(side_effect=[[glued, emoji_glued], [clean]])
         hatz = Mock()
         hatz.verify_company_profile.return_value = ("Roberto Caputo", "Software Engineer")
         messages = []
@@ -242,7 +246,8 @@ class TestDiscovery(TestCase):
         self.assertEqual([match.url for match in matches], [clean["href"]])
         hatz.verify_company_profile.assert_called_once_with(
             clean, "Tailscale", "Software", "", platform=LINKEDIN)
-        self.assertIn(f"Search · yahoo · dropped combined result title · {glued['href']}", messages)
+        for result in (glued, emoji_glued):
+            self.assertIn(f"Search · yahoo · dropped combined result title · {result['href']}", messages)
 
     def test_scraped_titles_can_mention_the_platform_before_the_final_suffix(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
@@ -251,6 +256,9 @@ class TestDiscovery(TestCase):
         results = [
             {"href": TODD, "title": "Jane Doe - Recruiter | LinkedIn Talent Solutions | LinkedIn"},
             {"href": AMBER, "title": "Jane Doe | LinkedIn Ads Specialist | LinkedIn"},
+            {"href": TODD, "title": "Jane Doe | LinkedIn…"},
+            {"href": AMBER, "title": "Jane Doe | LinkedIn."},
+            {"href": TODD, "title": "Jane Doe | LinkedIn\u00a0Ads Specialist"},
         ]
         search.engine.text = Mock(return_value=results)
 

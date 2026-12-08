@@ -123,7 +123,7 @@ class SearchScraper:
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
         backends = tuple(self._backends())
-        glued_title = re.compile(rf"\|\s*{re.escape(platform.name)}\w", re.IGNORECASE)
+        glued_title = re.compile(rf"\|\s*{re.escape(platform.name)}(?:\w|[^\x00-\x7f\s…])", re.IGNORECASE)
         for attempt, backend in enumerate(backends):
             if stop_check():
                 return
