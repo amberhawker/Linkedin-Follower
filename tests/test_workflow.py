@@ -178,6 +178,10 @@ class TestProfiles(TestCase):
     def test_facebook_profile_urls(self):
         self.assertEqual(FACEBOOK.profile_url("http://facebook.com/Todd?ref=test"), FACEBOOK_TODD)
         self.assertEqual(FACEBOOK.profile_url("https://m.facebook.com/todd/"), FACEBOOK_TODD)
+        dotted = "https://www.facebook.com/todd.example/"
+        undotted = "https://www.facebook.com/toddexample/"
+        self.assertEqual(FACEBOOK.profile_url(dotted), undotted)
+        self.assertEqual(FACEBOOK.profile_url(undotted), undotted)
         for url in (
             "https://www.facebook.com/profile.php?id=123456&sk=about",
             "https://www.facebook.com/people/Todd-Example/123456/",

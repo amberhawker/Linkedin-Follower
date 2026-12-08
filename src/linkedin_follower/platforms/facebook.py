@@ -91,6 +91,7 @@ checkpoint, or friend/follow restriction, do nothing. Do not dismiss those dialo
             or username in NON_PROFILE_PATHS
         ):
             return None
+        username = username.replace(".", "")
         return f"https://www.facebook.com/{username}/"
 
     def same_profile(self, requested: str, current: str) -> bool:
