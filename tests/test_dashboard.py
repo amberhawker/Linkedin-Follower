@@ -83,7 +83,7 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_people_search_preserves_live_chrome_and_restores_previous_selection(self):
+    def test_people_search_preserves_live_chrome_and_keeps_terminal_search_visible(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');
             const fs = require('node:fs');
@@ -147,10 +147,11 @@ class TestDashboard(TestCase):
                         error: state === 'failed' ? 'Provider error.' : null};
                     submit();
                     await tick();
-                    assert.equal(get('history').value, previous.id);
-                    assert.equal(get('run-state').textContent, 'finished');
+                    assert.equal(get('history').value, '');
+                    assert.equal(get('run-state').textContent,
+                        {empty: 'No matches', failed: 'Search failed', cancelled: 'Search cancelled'}[state]);
                     assert.equal(get('notice').textContent, notice);
-                    assert.equal(connections.at(-1).closed, undefined);
+                    assert.equal(connections.length, 1);
                 }
                 searchPlatform = 'all';
                 discoveryResponse = {id: 'job', state: 'empty', searched: 2, profiles: [], platform: 'all'};
@@ -197,7 +198,7 @@ class TestDashboard(TestCase):
             const lines = [];
             const get = id => nodes[id] ??= {
                 addEventListener(type, listener) { this[type] = listener; },
-                setAttribute(name, value) { this[name] = value; }, getContext() {},
+                setAttribute(name, value) { this[name] = value; }, getContext() {}, replaceChildren() {},
                 elements: {}, value: id === 'source' ? 'company' : '',
                 prepend(line) { lines.unshift(line); },
                 querySelectorAll(selector) {
@@ -223,6 +224,73 @@ class TestDashboard(TestCase):
             get('verbose').click();
             assert.equal(get('verbose')['aria-pressed'], 'true');
             assert.equal(lines[0].hidden, false);
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cancelled_people_search_log_returns_when_leaving_follow_mode(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, add() {}, getContext: () => ({clearRect() {}}),
+                elements: {}, value: '', childElementCount: 0,
+                prepend(line) { (this.lines ??= []).unshift(line); this.childElementCount = this.lines.length; },
+                replaceChildren() { this.lines = []; this.childElementCount = 0; },
+                querySelectorAll(selector) {
+                    return (this.lines ?? []).filter(line =>
+                        (line.className === 'verbose-line') === (selector === '.verbose-line'));
+                },
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+            const previous = {id: 'previous', state: 'finished', people: 1, completed: 1, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                fetch: async path => ({ok: true, json: async () => ({active: null, runs: [previous]})}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            const logLines = () => get('log').lines ?? [];
+            (async () => {
+                await flush();
+                assert.equal(get('history').value, previous.id);
+                get('source').value = 'company';
+                get('source').change();
+                vm.runInContext(`showDiscovery({id: 'job', state: 'cancelled', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [],
+                    log: [{id: 1, message: 'Searching Brave API…', verbose: false}]})`, context);
+                assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
+                assert.equal(get('run-state').textContent, 'Search cancelled');
+
+                get('source').value = 'workbook';
+                get('source').change();
+                await flush();
+                assert.equal(get('history').value, previous.id);
+                assert.deepEqual(logLines(), []);
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'log', message: 'Run log line'})});
+                assert.deepEqual(logLines().map(line => line.textContent), ['Run log line']);
+
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
+                assert.equal(get('run-state').textContent, 'Search cancelled');
+                assert.equal(connections.at(-1).closed, true);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -260,7 +328,8 @@ class TestDashboard(TestCase):
                 get('company-search').submit({preventDefault() {}});
                 await tick();
                 assert.deepEqual(requests, ['/api/runs', '/api/discovery-jobs']);
-                assert.equal(get('history').value, other.id);
+                assert.equal(get('history').value, '');
+                assert.equal(get('run-state').textContent, 'No matches');
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
