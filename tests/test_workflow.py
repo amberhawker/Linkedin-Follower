@@ -755,7 +755,8 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             (["not_connected", "blocked"], "blocked", 1),
             (["login_required"], "login_required", 0),
             (["unavailable"], "failed", 0),
-            (["unknown"], "failed", 0),
+            (["unknown", "unknown", "friends"], "connected", 2),
+            (["unknown", "unknown", "unknown", "unknown"], "failed", 3),
             (["not_connected", "not_connected", "not_connected", "not_connected"], "failed", 3),
         ]
         for states, expected, actions in cases:

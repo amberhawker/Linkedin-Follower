@@ -133,6 +133,6 @@ checkpoint, or friend/follow restriction, do nothing. Do not dismiss those dialo
             return "connected" if after_action else "already_connected"
         if state in {"requested", "blocked", "login_required"}:
             return state
-        if state in {"unknown", "unavailable"}:
+        if state == "unavailable":
             return "failed"
         return None
