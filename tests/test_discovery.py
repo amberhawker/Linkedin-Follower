@@ -188,6 +188,26 @@ class TestDiscovery(TestCase):
         self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
         search.engine.text.assert_called_once()
 
+    def test_people_search_uses_fallback_after_later_brave_page_hits_limit(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper()
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
+        pages = [Mock(status_code=200, json=Mock(return_value=payload)), Mock(status_code=429)]
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        hatz._profile_match = Mock(side_effect=[
+            'The company is not clear. {"reason":"company"}',
+            'Verified current role. {"name":"Amber","role":"Recruiter"}',
+        ])
+        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages), \
+             self.assertLogs("linkedin_follower.search_scraper", "WARNING"):
+            self.assertEqual(discover_profiles(search, hatz, CompanySearch("Acme", ("recruiter",), limit=1)),
+                             [DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER)])
+        self.assertEqual(hatz._profile_match.call_count, 2)
+        self.assertEqual(search.last_provider, "yahoo")
+        search.engine.text.assert_called_once()
+
     def test_workbook_match_tries_later_providers_after_hatz_rejects_first_batch(self):
         search = SearchScraper(("yahoo", "brave", "duckduckgo"))
         search.brave_api_key = ""
@@ -284,6 +304,50 @@ class TestDiscovery(TestCase):
         finally:
             sink.reset(token)
         self.assertEqual(messages, [f"Hatz · rejected Amber at Acme · {AMBER} · role"])
+
+    def test_verifier_extracts_the_last_decision_from_wrapped_replies(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidate = {"title": "Roberto Caputo - Software Engineer at Tailscale", "href": TODD}
+        for answer, expected, reason in (
+            ('**Analysis:** Company: Tailscale ✓; Role: Software Engineer ✓.\n'
+             '{"name":"Roberto Caputo","role":"Software Engineer"}\n'
+             'Evidence: {"company":"Tailscale"}', ("Roberto Caputo", "Software Engineer"), None),
+            ('Verified result:\n```json\n{"name":"Roberto Caputo","role":"Software Engineer"}\n```',
+             ("Roberto Caputo", "Software Engineer"), None),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}. '
+             'Updated assessment: the listing is for a past role. {"reason":"role"}', None, "role"),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
+             'Uncertain after checking the listing:\n```json\nnull\n```', None, "no verified match"),
+        ):
+            with self.subTest(answer=answer):
+                hatz._profile_match = Mock(return_value=answer)
+                messages = []
+                token = sink.set(messages.append)
+                try:
+                    self.assertEqual(hatz.verify_company_profile(candidate, "Tailscale", "Software", ""), expected)
+                finally:
+                    sink.reset(token)
+                if reason:
+                    self.assertEqual(messages, [f"Hatz · rejected {candidate['title']} · {TODD} · {reason}"])
+                self.assertIn("Do not include analysis, Markdown", hatz._profile_match.call_args.args[0])
+
+    def test_workbook_verifier_extracts_only_an_unambiguous_candidate_url(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD}, {"href": AMBER}]
+        for answer, expected in (
+            (TODD, TODD),
+            (f"**Analysis:** Todd works at Acme.\nBest match: [Todd]({TODD}).", TODD),
+            ("Best match: https://linkedin.com/in/todd.", TODD),
+            (f"Analysis: Todd works at Acme.\n```\n{TODD}\n```", TODD),
+            ("The match is https://www.linkedin.com/in/someone-else/", None),
+            (f"The two possible profiles are {TODD} and {AMBER}.", None),
+            (f"I can't verify {TODD}.", None),
+            (f"{TODD} does not match.\nnone", None),
+            ("none", None),
+        ):
+            with self.subTest(answer=answer):
+                hatz._profile_match = Mock(return_value=answer)
+                self.assertEqual(hatz.chud_ai(candidates, "Todd", "Acme"), expected)
 
     def test_company_search_skips_transient_hatz_errors_and_checks_the_next_candidate(self):
         unavailable = Response()
