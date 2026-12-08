@@ -12,7 +12,8 @@ const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
 let otherRunIds = new Set();
-let frame = null, frameVersion = 0, dirty = false, pending = false, previewReady = false;
+let frame = null, frameVersion = 0, pending = false, previewReady = false;
+const dirtyInputs = {workbook: false, company: false};
 let discovery = null;
 let discoveryVerbose = false;
 let discoveryLogVisible = false;
@@ -75,9 +76,14 @@ function updateHiddenRunRefresh() {
     }, 2000);
 }
 
+function currentDirty() {
+    return dirtyInputs[source.value] === true;
+}
+
 function render() {
     const isCompany = source.value === 'company';
     const finding = discovery?.state === 'searching';
+    const inputsDirtied = currentDirty();
     byId('profiles-empty').hidden = profiles.size > 0;
     byId('log-empty').hidden = byId('log').childElementCount > 0;
     byId('profiles-empty').textContent = finding ? 'Searching for matching profiles…' :
@@ -85,7 +91,7 @@ function render() {
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
     byId('validate').disabled = pending;
-    byId('discover').disabled = pending || hasOwnActiveRun();
+    byId('discover').disabled = pending || finding || hasOwnActiveRun();
     byId('discover').textContent = finding ? 'Searching…' : 'Find people';
     byId('discover').setAttribute('aria-busy', String(finding));
     byId('cancel-search').hidden = !finding;
@@ -93,6 +99,7 @@ function render() {
     byId('cancel-search').textContent = discovery?.cancelling ? 'Cancelling…' : 'Cancel search';
     source.disabled = history.disabled = finding;
     for (const input of Object.values(companySearch.elements)) {
+        if (input === byId('discover')) continue;
         if (input && typeof input === 'object' && 'value' in input) {
             input.disabled = finding || (input === companySearch.elements.limit && companySearch.elements.find_all.checked);
         }
@@ -120,10 +127,10 @@ function render() {
             (discovery.rejected == null ? '' : ` · ${discovery.rejected} rejected`);
     }
     byId('run-state').setAttribute('data-state', showingDiscoveryLog() ? discovery.state : (run?.state ?? 'idle'));
-    byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
+    byId('start').disabled = pending || inputsDirtied || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
-    byId('discovery-start-note').hidden = dirty || !isCompany || run?.owned === false ||
+    byId('discovery-start-note').hidden = inputsDirtied || !isCompany || run?.owned === false ||
         run?.state !== 'ready' || !run.options.company_search;
     const queued = run?.state === 'queued';
     byId('stop').hidden = finding;
@@ -340,19 +347,18 @@ async function action(operation) {
     }
 }
 
-function inputChanged() {
+function inputChanged(kind) {
     if (discovery && discovery.state !== 'searching') byId('notice').textContent = '';
-    dirty = true;
+    dirtyInputs[kind] = true;
     render();
 }
 
 function sourceChanged() {
     if (!discovery || discovery.state === 'searching') {
-        inputChanged();
+        inputChanged(source.value);
         return;
     }
     action(async () => {
-        dirty = true;
         if (source.value === 'workbook') {
             const item = lastRunSelection ? await listRuns(lastRunSelection.id) : await listRuns('');
             select(item ?? null);
@@ -389,8 +395,8 @@ async function copyLocal(text) {
     copiedFeedback(text);
 }
 source.addEventListener('change', sourceChanged);
-setup.addEventListener('input', inputChanged);
-companySearch.addEventListener('input', inputChanged);
+setup.addEventListener('input', () => inputChanged('workbook'));
+companySearch.addEventListener('input', () => inputChanged('company'));
 setup.addEventListener('invalid', event => {
     const disclosure = event.target.closest('details');
     if (disclosure) disclosure.open = true;
@@ -403,7 +409,7 @@ setup.addEventListener('submit', event => {
         const params = new URLSearchParams(new FormData(setup));
         const ready = await api(`/api/runs?${params}`, {method: 'POST', body: workbook});
         const item = await listRuns(ready.id);
-        dirty = false;
+        dirtyInputs.workbook = false;
         select(item);
         byId('notice').textContent = 'Workbook ready.';
     });
@@ -440,7 +446,7 @@ companySearch.addEventListener('submit', event => {
                 const item = await listRuns(discovery.run.id);
                 if (item && discoveryVerbose) verboseRuns.add(item.id);
                 discovery = null;
-                dirty = false;
+                dirtyInputs.company = false;
                 select(item);
             } else if (discovery.state === 'empty') {
                 const platform = companySearch.elements.platform?.selectedOptions?.[0]?.textContent;
@@ -524,7 +530,8 @@ function restoreSettings(item) {
         companySearch.elements.location.value = company_search?.location ?? '';
         companySearch.elements.find_all.checked = company_search?.limit === null;
         companySearch.elements.limit.value = company_search?.limit ?? companySearch.elements.limit.defaultValue;
-        dirty = false;
+        dirtyInputs.company = false;
+        if (!company_search) dirtyInputs.workbook = false;
     }
 }
 history.onchange = () => action(async () => {
