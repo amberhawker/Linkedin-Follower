@@ -170,12 +170,12 @@ class TestDashboard(TestCase):
             const vm = require('node:vm');
             const nodes = Object.create(null);
             const get = id => nodes[id] ??= {
-                addEventListener() {}, setAttribute() {}, getContext() {},
+                addEventListener() {}, setAttribute() {}, getContext() {}, replaceChildren() {},
                 elements: {}, value: id === 'source' ? 'company' : '',
             };
             const context = vm.createContext({document: {getElementById: get}});
             vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
-            vm.runInContext("discovery = {id: 'job', state: 'searching', searched: 4, profiles: []}; pending = true; render();", context);
+            vm.runInContext("showDiscovery({id: 'job', state: 'searching', searched: 4, profiles: [], log: []}); pending = true; render();", context);
             assert.equal(get('run-state').textContent, 'Searching…');
             assert.equal(get('run-count').textContent, '4 searched · 0 found');
             assert.equal(get('discover').disabled, true);
@@ -300,6 +300,74 @@ class TestDashboard(TestCase):
                 get('source').change();
                 await flush();
                 assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hidden_active_run_state_refreshes_while_search_log_is_visible(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, add() {}, getContext: () => ({clearRect() {}}),
+                elements: {}, value: '', childElementCount: 0,
+                prepend(line) { (this.lines ??= []).unshift(line); this.childElementCount = this.lines.length; },
+                replaceChildren() { this.lines = []; this.childElementCount = 0; },
+                querySelectorAll: () => [],
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+            const previous = {id: 'previous', state: 'finished', people: 1, completed: 1, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const timers = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                setInterval(callback) { timers.push(callback); return timers.length; },
+                clearInterval() {},
+                fetch: async path => ({ok: true, json: async () => ({
+                    active: previous.state === 'running' ? previous.id : null,
+                    runs: [previous],
+                })}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                get('source').value = 'company';
+                get('source').change();
+                vm.runInContext(`showDiscovery({id: 'job', state: 'cancelled', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [],
+                    log: [{id: 1, message: 'Searching Brave API…', verbose: false}]})`, context);
+
+                get('source').value = 'workbook';
+                get('source').change();
+                await flush();
+                previous.state = 'running';
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'run', run: previous, active: previous.id})});
+
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.equal(get('discover').disabled, true);
+                assert.equal(timers.length, 1);
+
+                previous.state = 'finished';
+                await timers[0]();
+                await flush();
+                assert.equal(get('discover').disabled, false);
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)

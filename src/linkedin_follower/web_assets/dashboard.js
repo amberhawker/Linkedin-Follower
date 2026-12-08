@@ -17,6 +17,8 @@ let discovery = null;
 let discoveryVerbose = false;
 let discoveryLogVisible = false;
 let lastRunSelection = null;
+let hiddenRunRefresh = null;
+let hiddenRunRefreshBusy = false;
 
 function showingDiscoveryLog() {
     return discovery !== null && discoveryLogVisible;
@@ -42,6 +44,35 @@ function pretty(value) {
 function hasOwnActiveRun() {
     return (active !== null && !otherRunIds.has(active)) ||
         (run?.owned !== false && (run?.state === 'running' || run?.state === 'stopping'));
+}
+
+function hiddenOwnActiveRun() {
+    return showingDiscoveryLog() && active !== null && !otherRunIds.has(active);
+}
+
+function updateHiddenRunRefresh() {
+    if (!hiddenOwnActiveRun()) {
+        if (hiddenRunRefresh !== null) {
+            clearInterval(hiddenRunRefresh);
+            hiddenRunRefresh = null;
+        }
+        return;
+    }
+    if (hiddenRunRefresh !== null) return;
+    hiddenRunRefresh = setInterval(async () => {
+        if (!hiddenOwnActiveRun() || hiddenRunRefreshBusy) return;
+        hiddenRunRefreshBusy = true;
+        try {
+            const result = await api('/api/runs');
+            if (!showingDiscoveryLog()) return;
+            active = result.active;
+            otherRunIds = new Set(result.runs.filter(item => item.owned === false).map(item => item.id));
+            render();
+        } catch {
+        } finally {
+            hiddenRunRefreshBusy = false;
+        }
+    }, 2000);
 }
 
 function render() {
@@ -113,6 +144,7 @@ function render() {
     byId('verbose').disabled = !showingDiscoveryLog() && (!run || run.owned === false);
     byId('verbose').setAttribute('aria-pressed',
         String(showingDiscoveryLog() ? discoveryVerbose : verboseRuns.has(run?.id)));
+    updateHiddenRunRefresh();
 }
 
 function appendLog(message, verbose = false) {
