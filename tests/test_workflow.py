@@ -770,14 +770,29 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                 if actions == 1:
                     stagehand.act.assert_awaited_once_with(FACEBOOK.action_instruction, page=page)
 
-    async def test_facebook_numeric_profile_redirect_to_username_is_accepted(self):
+    async def test_facebook_numeric_profile_initial_redirect_to_username_is_accepted(self):
         page = AsyncMock()
         page.url.return_value = FACEBOOK_TODD
         session = BrowserSession(AsyncMock(), page, FACEBOOK)
-        self.assertIsNone(await session._redirect_outcome(FACEBOOK_NUMERIC_TODD))
+        self.assertIsNone(await session._redirect_outcome(FACEBOOK_NUMERIC_TODD, initial=True))
         self.assertIsNone(await session._redirect_outcome(FACEBOOK_TODD))
+        self.assertEqual(await session._redirect_outcome(FACEBOOK_NUMERIC_TODD), "stale_profile")
         page.url.return_value = "https://www.facebook.com/other/"
         self.assertEqual(await session._redirect_outcome(FACEBOOK_TODD), "stale_profile")
+
+    async def test_facebook_numeric_profile_locks_to_the_initial_redirect_target(self):
+        page, stagehand = AsyncMock(), AsyncMock()
+        other = "https://www.facebook.com/other/"
+        page.url.side_effect = [FACEBOOK_TODD, FACEBOOK_TODD, other]
+        stagehand.extract.side_effect = [
+            Mock(data=RelationshipStatus(state="not_connected")),
+            Mock(data=RelationshipStatus(state="friends")),
+        ]
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            outcome = await BrowserSession(stagehand, page, FACEBOOK).process(FACEBOOK_NUMERIC_TODD)
+        self.assertEqual(outcome, "stale_profile")
+        stagehand.act.assert_awaited_once()
+        self.assertEqual(stagehand.extract.await_count, 1)
 
     async def test_instagram_workflow_uses_platform_search_and_persists_success(self):
         with TemporaryDirectory() as directory:

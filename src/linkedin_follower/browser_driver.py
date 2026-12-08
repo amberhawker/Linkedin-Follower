@@ -63,9 +63,9 @@ class BrowserSession:
         self.platform = platform
         self.show_page = show_page
 
-    async def _redirect_outcome(self, url: str) -> str | None:
+    async def _redirect_outcome(self, url: str, *, initial: bool = False) -> str | None:
         current_url = await self.page.url()
-        if self.platform.same_profile(url, current_url):
+        if self.platform.same_profile(url, current_url, initial=initial):
             return None
         current = self.platform.profile_url(current_url)
         if current is not None:
@@ -80,8 +80,9 @@ class BrowserSession:
         try:
             await self.page.goto(url, wait_until="domcontentloaded")
             await asyncio.sleep(2)
-            if redirect_outcome := await self._redirect_outcome(url):
+            if redirect_outcome := await self._redirect_outcome(url, initial=True):
                 return redirect_outcome
+            url = self.platform.profile_url(await self.page.url()) or url
             if outcome := await self.platform.read_outcome(self.stagehand, self.page, after_action=False):
                 return outcome
 

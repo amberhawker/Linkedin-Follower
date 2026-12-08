@@ -94,7 +94,7 @@ checkpoint, or friend/follow restriction, do nothing. Do not dismiss those dialo
         username = username.replace(".", "")
         return f"https://www.facebook.com/{username}/"
 
-    def same_profile(self, requested: str, current: str) -> bool:
+    def same_profile(self, requested: str, current: str, *, initial: bool = False) -> bool:
         requested_url = self.profile_url(requested)
         current_url = self.profile_url(current)
         if requested_url is None:
@@ -102,7 +102,8 @@ checkpoint, or friend/follow restriction, do nothing. Do not dismiss those dialo
         if requested_url == current_url:
             return True
         return (
-            requested_url.startswith(NUMERIC_PROFILE_PREFIX)
+            initial
+            and requested_url.startswith(NUMERIC_PROFILE_PREFIX)
             and current_url is not None
             and not current_url.startswith(NUMERIC_PROFILE_PREFIX)
         )
