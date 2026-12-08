@@ -437,7 +437,7 @@ class TestWeb(TestCase):
             self.assertEqual(page.count('<option value="all">All</option>'), 2)
             self.assertEqual(page.count('<option value="linkedin" selected>LinkedIn</option>'), 2)
             self.assertEqual(page.count('<option value="instagram">Instagram</option>'), 2)
-            self.assertEqual(page.count('<option value="twitter">Twitter/X</option>'), 2)
+            self.assertEqual(page.count('<option value="twitter">Twitter</option>'), 2)
             self.assertEqual(page.count('<option value="facebook">Facebook</option>'), 2)
             upload = client.post("/api/runs?platform=all", content=self.workbook())
             self.assertEqual(upload.status_code, 201)

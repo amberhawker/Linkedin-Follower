@@ -16,7 +16,7 @@ NON_PROFILE_PATHS = {
 }
 
 FOLLOW_STATUS_INSTRUCTION = """
-Read the follow state for the account whose X/Twitter profile is in the current page URL. Use only
+Read the follow state for the account whose Twitter profile is in the current page URL. Use only
 that account's profile-header button to determine its relationship. Ignore follow buttons on posts,
 replies, suggestions, and follower/following lists. Look elsewhere only for page-level errors or
 dialogs. Use clear localized equivalents of the labels below; if the state is ambiguous, return unknown.
@@ -39,13 +39,13 @@ class FollowStatus(BaseModel):
 class Twitter(Platform):
     key = "twitter"
     discovery_site = "x.com"
-    name = "Twitter/X"
+    name = "Twitter"
     login_url = "https://x.com/home"
-    match_rule = "Choose a personal Twitter/X profile with a single username in its URL. Never return posts, statuses, replies, lists, communities, or non-Twitter/X domains."
+    match_rule = "Choose a personal Twitter profile with a single username in its URL. Never return posts, statuses, replies, lists, communities, or non-Twitter domains."
     action_attempts = 1
     completed_outcomes = frozenset({"followed", "requested", "already_following"})
     action_instruction = """
-For the account whose X/Twitter profile is in the current page URL, click its enabled profile-header
+For the account whose Twitter profile is in the current page URL, click its enabled profile-header
 button once only if it says "Follow" or "Follow Back", or an unambiguous localized equivalent. This
 includes protected accounts: one click can send a follow request. Never click follow buttons on posts,
 replies, suggestions, or follower/following lists. Never click "Following", "Requested", "Message",

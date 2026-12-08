@@ -647,12 +647,12 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         page, context = AsyncMock(), AsyncMock()
         page.url.return_value = TWITTER.login_url
         context.cookies.return_value = []
-        with self.assertRaisesRegex(RuntimeError, "Twitter/X login is required"):
+        with self.assertRaisesRegex(RuntimeError, "Twitter login is required"):
             await ensure_login(page, context, TWITTER)
         context.cookies.return_value = [SimpleNamespace(name="auth_token", value="token")]
         await ensure_login(page, context, TWITTER)
         page.url.return_value = "https://x.com/i/flow/login"
-        with self.assertRaisesRegex(RuntimeError, "Twitter/X login is required"):
+        with self.assertRaisesRegex(RuntimeError, "Twitter login is required"):
             await ensure_login(page, context, TWITTER)
 
     async def test_facebook_login_requires_session_cookies_and_rejects_checkpoint(self):
