@@ -63,7 +63,7 @@ python run.py --platform linkedin --company "Acme" --role recruiter --role "tale
 
 Location is optional. Hatz checks the public search snippets for evidence of a current role; those snippets can be out of date. I get a list and a `company-search.csv` in my state directory (`data/` by default). I leave off `--dry-run` when I want to process the matches instead of using a workbook.
 
-In the dashboard, switch **Input** to **People search**, choose a search platform, enter comma-separated roles, and hit **Discover**. Check the receipt before hitting **Start**. Use **Export Excel (.xlsx)** to download the matches without starting outreach. The file opens on the Results sheet; you can also upload it as-is in Workbook mode to use the saved URLs directly.
+In the dashboard I switch **Input** to **People search**, choose a search platform, enter comma-separated roles, and hit **Find people**. I review **Profiles** before I hit **Start run**. **Export Excel (.xlsx)** downloads the matches without starting outreach. The file opens on the Results sheet and can be uploaded as-is in Workbook mode to use the saved URLs directly. Workbook column settings are under **Workbook columns**.
 
 ## Run it from another computer
 

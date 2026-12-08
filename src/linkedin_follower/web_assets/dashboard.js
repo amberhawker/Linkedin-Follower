@@ -41,13 +41,19 @@ function hasOwnActiveRun() {
 function render() {
     const isCompany = source.value === 'company';
     const finding = discovery?.state === 'searching';
+    byId('profiles-empty').hidden = profiles.size > 0;
+    byId('log-empty').hidden = byId('log').childElementCount > 0;
+    byId('profiles-empty').textContent = finding ? 'Searching for matching profiles…' :
+        run ? 'No profile updates for this run yet.' : 'Validate a workbook or find people to see profiles here.';
     setup.hidden = byId('validate').hidden = isCompany;
     companySearch.hidden = byId('discover').hidden = !isCompany;
     byId('validate').disabled = pending;
     byId('discover').disabled = pending || hasOwnActiveRun();
     byId('discover').textContent = finding ? 'Searching…' : 'Find people';
+    byId('discover').setAttribute('aria-busy', String(finding));
     byId('cancel-search').hidden = !finding;
     byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
+    byId('cancel-search').textContent = discovery?.cancelling ? 'Cancelling…' : 'Cancel search';
     source.disabled = history.disabled = finding;
     for (const input of Object.values(companySearch.elements)) {
         if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
@@ -74,6 +80,7 @@ function render() {
         byId('summary').textContent = `Total · ${count}` +
             (discovery.rejected == null ? '' : ` · ${discovery.rejected} rejected`);
     }
+    byId('run-state').setAttribute('data-state', discovery && isCompany ? discovery.state : (run?.state ?? 'idle'));
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
@@ -96,7 +103,7 @@ function render() {
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
     byId('placeholder').textContent = finding ? 'Chrome opens after Start' :
-        run?.state === 'failed' ? 'Run failed. See Event log.' : 'Waiting for Chrome';
+        run?.state === 'failed' ? 'Run failed. See Event log.' : 'Chrome opens when you start a run';
     byId('verbose').disabled = !discovery && (!run || run.owned === false);
     byId('verbose').setAttribute('aria-pressed', String(discovery ? discoveryVerbose : verboseRuns.has(run?.id)));
 }
@@ -174,9 +181,10 @@ async function listRuns(selected, refresh = false) {
     history.replaceChildren(new Option('No run', ''));
     for (const item of result.runs) {
         const owner = item.owned === false ? ` · ${item.owner}` : '';
-        history.add(new Option(`${item.created} · ${item.options.platform} · ${pretty(item.state)}${owner}`, item.id));
+        history.add(new Option(`${pretty(item.state)} · ${item.options.platform} · ${item.created}${owner}`, item.id));
     }
     history.value = id ?? '';
+    history.title = history.selectedOptions?.[0]?.textContent ?? '';
     return result.runs.find(item => item.id === id) ?? null;
 }
 
@@ -325,6 +333,10 @@ async function copyLocal(text) {
 source.addEventListener('change', inputChanged);
 setup.addEventListener('input', inputChanged);
 companySearch.addEventListener('input', inputChanged);
+setup.addEventListener('invalid', event => {
+    const disclosure = event.target.closest('details');
+    if (disclosure) disclosure.open = true;
+}, true);
 setup.addEventListener('submit', event => {
     event.preventDefault();
     action(async () => {
@@ -354,6 +366,7 @@ companySearch.addEventListener('submit', event => {
     discovery = {state: 'searching', platform: options.platform, searched: 0, rejected: 0, profiles: []};
     select(null);
     history.value = '';
+    history.title = '';
     action(async () => {
         try {
             showDiscovery(await api('/api/discovery-jobs', {
