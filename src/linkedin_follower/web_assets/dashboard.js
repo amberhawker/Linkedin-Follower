@@ -77,7 +77,7 @@ function render() {
         ? `Total · ${run.people} people · ${allProfilesDone ?? `${run.completed} done`}` +
           (run.stopped_platforms.length ? ` · stopped: ${run.stopped_platforms.join(', ')}` : '')
         : 'Total · 0 people · 0 done';
-    if (discovery && isCompany) {
+    if (showingDiscoveryLog()) {
         const count = `${discovery.searched} searched · ${discovery.profiles.length} found`;
         byId('run-state').textContent = ({searching: 'Searching…', empty: 'No matches',
             failed: 'Search failed', cancelled: 'Search cancelled'})[discovery.state] ?? 'Ready';
@@ -86,7 +86,7 @@ function render() {
         byId('summary').textContent = `Total · ${count}` +
             (discovery.rejected == null ? '' : ` · ${discovery.rejected} rejected`);
     }
-    byId('run-state').setAttribute('data-state', discovery && isCompany ? discovery.state : (run?.state ?? 'idle'));
+    byId('run-state').setAttribute('data-state', showingDiscoveryLog() ? discovery.state : (run?.state ?? 'idle'));
     byId('start').disabled = pending || dirty || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
         (run.options.company_search && !previewReady);
@@ -493,7 +493,6 @@ function restoreSettings(item) {
     }
 }
 history.onchange = () => action(async () => {
-    discovery = null;
     if (!history.value) lastRunSelection = null;
     const item = await listRuns(history.value);
     if (item?.id !== run?.id) restoreSettings(item);

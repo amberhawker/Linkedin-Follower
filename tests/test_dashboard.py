@@ -290,6 +290,16 @@ class TestDashboard(TestCase):
                 assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
                 assert.equal(get('run-state').textContent, 'Search cancelled');
                 assert.equal(connections.at(-1).closed, true);
+
+                get('history').value = previous.id;
+                await get('history').onchange();
+                await flush();
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'log', message: 'Run log line'})});
+                assert.deepEqual(logLines().map(line => line.textContent), ['Run log line']);
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
