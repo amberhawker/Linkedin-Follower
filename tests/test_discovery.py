@@ -74,6 +74,33 @@ class TestDiscovery(TestCase):
         self.assertEqual(checked, [1])
         search.engine.text.assert_called_once()
 
+    def test_find_all_cross_platform_lookup_keeps_normal_brave_limit(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["brave"])
+        search._wait = Mock(return_value=False)
+        related = "https://www.instagram.com/todd/"
+        related_query = INSTAGRAM.search_query("Todd", "Acme")
+        queries = {
+            'site:linkedin.com/in "Acme" "Recruiter"': [TODD],
+            related_query: [related] + [f"https://www.instagram.com/other{index}/" for index in range(4)],
+        }
+
+        def page(query, count, offset):
+            return [{"url": url} for url in queries.get(query, ())], query == related_query
+
+        search._brave_api_page = Mock(side_effect=page)
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        with patch.dict(PLATFORMS, {"linkedin": LINKEDIN, "instagram": INSTAGRAM}, clear=True):
+            matches = discover_profiles(search, hatz, CompanySearch("Acme", ("Recruiter",), limit=None, platform="all"))
+
+        self.assertEqual([match.url for match in matches], [TODD, related])
+        self.assertEqual([call.args for call in search._brave_api_page.call_args_list], [
+            ('site:linkedin.com/in "Acme" "Recruiter"', 20, 0),
+            (related_query, 5, 0),
+            ('site:instagram.com "Acme" "Recruiter"', 20, 0),
+        ])
+
     def test_find_all_falls_through_when_brave_is_rate_limited(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(["brave", "duckduckgo", "brave"])

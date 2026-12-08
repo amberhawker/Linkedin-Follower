@@ -99,10 +99,9 @@ def company_candidates(search, options, role, stopped, stop_check, brave_pages):
             yield platform, candidate
 
 
-def cross_platform_match(search, verify, platform, seed, role, stopped, brave_pages):
+def cross_platform_match(search, verify, platform, seed, role, stopped):
     query = platform.search_query(seed.name, seed.organization)
-    kwargs = {"brave_pages": brave_pages} if brave_pages is not None else {}
-    for batch in search.iter_profile_batches(query, stopped, platform=platform, **kwargs):
+    for batch in search.iter_profile_batches(query, stopped, platform=platform):
         progress_log("Hatz · checking up to %d candidate%s", len(batch), "" if len(batch) == 1 else "s")
         for candidate in batch:
             if stopped():
@@ -173,7 +172,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                     group = people[profile.person_key]
                     if target.key in group:
                         continue
-                    related = cross_platform_match(search, verify, target, profile, role, stopped, brave_pages)
+                    related = cross_platform_match(search, verify, target, profile, role, stopped)
                     if related:
                         related_key = (related.platform, related.url)
                         existing = matches.get(related_key)
