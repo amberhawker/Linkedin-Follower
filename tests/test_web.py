@@ -593,6 +593,12 @@ class TestWeb(TestCase):
             reupload = client.post("/api/runs?platform=all", content=sheet.content)
             self.assertEqual(reupload.status_code, 201)
             self.assertEqual(reupload.json()["people"], 1)
+            customized = client.post("/api/runs", params={
+                "platform": "all", "organization_column": "Company",
+                "skip_columns": "URL", "stop_column": "Organization",
+            }, content=sheet.content)
+            self.assertEqual(customized.status_code, 201, customized.text)
+            self.assertEqual(customized.json()["people"], 1)
             execute.assert_not_awaited()
 
     def test_stopped_company_run_exports_processed_and_unqueued_matches(self):

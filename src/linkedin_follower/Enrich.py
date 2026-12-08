@@ -16,6 +16,9 @@ from linkedin_follower.setup import LoginRequiredError
 from linkedin_follower.state import RunState
 
 logger = logging.getLogger(__name__)
+EXPORT_INPUT_SHEET = "Workbook input"
+EXPORT_INPUT_COLUMNS = ("Organization", "URL")
+EXPORT_RESULTS_SHEET = "Results"
 
 
 @dataclass(frozen=True)
@@ -244,7 +247,11 @@ class Enrichinator:
 def read_people(input_path: Path, org_name: str, skip_cols: set[str], break_name: str) -> list[Person]:
     if not input_path.is_file():
         raise FileNotFoundError(f"Spreadsheet not found: {input_path}")
-    sheet = pd.read_excel(input_path)
+    with pd.ExcelFile(input_path) as workbook:
+        sheet = workbook.parse()
+        if (workbook.sheet_names[:2] == [EXPORT_INPUT_SHEET, EXPORT_RESULTS_SHEET]
+                and tuple(sheet.columns) == EXPORT_INPUT_COLUMNS):
+            org_name, skip_cols, break_name = EXPORT_INPUT_COLUMNS[0], set(), ""
     if sheet.empty:
         return []
     if org_name not in sheet.columns:

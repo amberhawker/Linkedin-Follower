@@ -22,6 +22,7 @@ from openpyxl import Workbook
 from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
+from linkedin_follower.Enrich import EXPORT_INPUT_COLUMNS, EXPORT_INPUT_SHEET, EXPORT_RESULTS_SHEET
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices
@@ -470,9 +471,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             raise HTTPException(404, "This run has no discovery results.")
         workbook = Workbook()
         upload = workbook.active
-        upload.title = "Workbook input"
-        upload.append(("Organization", "URL"))
-        results = workbook.create_sheet("Results")
+        upload.title = EXPORT_INPUT_SHEET
+        upload.append(EXPORT_INPUT_COLUMNS)
+        results = workbook.create_sheet(EXPORT_RESULTS_SHEET)
         results.append(("Name", "Organization", "Role", "Platform", "URL", "Status"))
         workbook.active = results
         for ((name, organization, platform), _), (status, url, role) in run_results(current, run).items():
