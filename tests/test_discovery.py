@@ -340,6 +340,7 @@ class TestDiscovery(TestCase):
         candidates = [{"href": TODD}, {"href": AMBER}]
         for answer, expected in (
             (TODD, TODD),
+            (TODD.replace("https://", "HTTPS://"), TODD),
             (f"**Analysis:** Todd works at Acme.\nBest match: [Todd]({TODD}).", TODD),
             ("Best match: https://linkedin.com/in/todd.", TODD),
             (f"Analysis: Todd works at Acme.\n```\n{TODD}\n```", TODD),
@@ -354,6 +355,12 @@ class TestDiscovery(TestCase):
             with self.subTest(answer=answer):
                 hatz._profile_match = Mock(return_value=answer)
                 self.assertEqual(hatz.chud_ai(candidates, "Todd", "Acme"), expected)
+
+    def test_profile_url_normalization_ignores_parenthesized_query_parameters(self):
+        for platform, url in ((LINKEDIN, TODD), (INSTAGRAM, "https://www.instagram.com/todd/")):
+            with self.subTest(platform=platform.key):
+                self.assertEqual(platform.profile_url(f"{url}?trk=source(campaign)"), url)
+                self.assertEqual(platform.profile_url(f"{url}?trk=source"), url)
 
     def test_company_search_skips_transient_hatz_errors_and_checks_the_next_candidate(self):
         unavailable = Response()

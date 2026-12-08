@@ -279,7 +279,7 @@ class HatzAdapter:
             f"Which URL is the best {platform.name} profile match? Reply with just the URL, or 'none'."
         )
         answer = self._profile_match(system_prompt, user_message)
-        url_pattern = re.compile(r"""https?://[^\s<>"'`()\[\]{}]+""")
+        url_pattern = re.compile(r"""https?://[^\s<>"'`()\[\]{}]+""", re.IGNORECASE)
         if not answer or re.search(r"\bnone\b", url_pattern.sub("", answer), re.IGNORECASE):
             return None
         lines = [line.strip() for line in answer.splitlines() if line.strip() and not line.strip().startswith("```")]
