@@ -13,6 +13,7 @@ class ConnectionStatus(BaseModel):
 
 class LinkedIn(Platform):
     key = "linkedin"
+    discovery_site = "linkedin.com/in"
     name = "LinkedIn"
     login_url = "https://www.linkedin.com/feed/"
     match_rule = "The URL MUST be a personal LinkedIn profile containing '/in/'. Never return company pages, posts, or non-LinkedIn domains."

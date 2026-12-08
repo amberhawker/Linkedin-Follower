@@ -3,15 +3,16 @@ import os
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from requests import ConnectionError, HTTPError, ReadTimeout, Response
 
 from linkedin_follower.cli import main, parse_args
-from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles
+from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles, find_person_profile
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
-from linkedin_follower.platforms import LINKEDIN
+from linkedin_follower.platforms import INSTAGRAM, LINKEDIN, PLATFORMS
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.search_scraper import SearchScraper
 
@@ -162,6 +163,19 @@ class TestDiscovery(TestCase):
         search.engine.text.side_effect = [[{"href": TODD}]]
         self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
         search.engine.text.assert_called_once()
+
+    def test_workbook_match_tries_later_providers_after_hatz_rejects_first_batch(self):
+        search = SearchScraper(("yahoo", "brave", "duckduckgo"))
+        search.brave_api_key = ""
+        search._wait = Mock(return_value=False)
+        search.engine = Mock()
+        search.engine.text.side_effect = [[{"href": TODD}], [{"href": AMBER}]]
+        hatz = Mock()
+        hatz.chud_ai.side_effect = [None, AMBER]
+
+        self.assertEqual(find_person_profile(search, hatz, LINKEDIN, "Amber", "Acme", lambda: False), AMBER)
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list], ["yahoo", "brave"])
+        self.assertEqual(search.last_provider, "brave")
 
     def test_empty_backend_skips_backoff_but_transient_failure_still_backs_off(self):
         search = SearchScraper(["brave", "duckduckgo", "google"])
@@ -320,7 +334,104 @@ class TestDiscovery(TestCase):
             self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
             self.assertIn("People search incomplete: Hatz", logs.output[0])
 
-    def test_rejects_workbook_input_and_instagram(self):
-        for extra in (["--input", "data.xlsx"], ["--platform", "instagram"]):
-            with self.subTest(extra=extra), self.assertRaises(SystemExit):
-                parse_args(["--company", "Acme", "--role", "recruiter", *extra])
+    def test_cli_company_selection_and_mutually_exclusive_workbook_input(self):
+        for platform in ("linkedin", "instagram", "all"):
+            with self.subTest(platform=platform):
+                args = parse_args(["--company", "Acme", "--role", "recruiter", "--platform", platform])
+                self.assertEqual(args.company_search.platform, platform)
+        with self.assertRaises(SystemExit):
+            parse_args(["--company", "Acme", "--role", "recruiter", "--input", "data.xlsx"])
+
+    def test_company_search_on_instagram_uses_only_the_instagram_adapter(self):
+        url = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.return_value = [[{"href": url}]]
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        options = CompanySearch("Acme", ("Recruiter",), platform="instagram")
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Todd", "Acme", "Recruiter", url, "instagram"),
+        ])
+        search.iter_profile_batches.assert_called_once_with(
+            'site:instagram.com "Acme" "Recruiter"', platform=INSTAGRAM, max_results=50,
+        )
+        hatz.verify_company_profile.assert_called_once_with({"href": url}, "Acme", "Recruiter", "",
+                                                          platform=INSTAGRAM)
+
+    def test_company_search_all_checks_every_registered_platform_for_the_matched_person(self):
+        instagram = "https://www.instagram.com/todd/"
+        extra = "https://example.test/todd/"
+        adapter = SimpleNamespace(key="extra", name="Extra", discovery_site="example.test",
+                                  search_query=lambda name, organization: f"example {name} {organization}",
+                                  profile_url=lambda url: extra if url == extra else None)
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": instagram}]], [[{"href": extra}]]]
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        with patch.dict(PLATFORMS, {"extra": adapter}):
+            options = CompanySearch("Acme", ("Recruiter",), limit=1, platform="all")
+            self.assertEqual(discover_profiles(search, hatz, options), [
+                DiscoveredProfile("Todd", "Acme", "Recruiter", TODD),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", instagram, "instagram", f"linkedin:{TODD}"),
+                DiscoveredProfile("Todd", "Acme", "Recruiter", extra, "extra", f"linkedin:{TODD}"),
+            ])
+        self.assertEqual([call.kwargs["platform"] for call in search.iter_profile_batches.call_args_list],
+                         [LINKEDIN, INSTAGRAM, adapter])
+
+    def test_cross_platform_match_requires_verified_role_location_and_name_not_equal_titles(self):
+        wrong_role = {"href": "https://www.instagram.com/other_todd/", "title": "Todd, Engineer"}
+        wrong_location = {"href": "https://www.instagram.com/not_toronto/", "title": "Todd, New York"}
+        wrong_name = {"href": "https://www.instagram.com/morgan/", "title": "Morgan, Sr. Recruiter, Toronto"}
+        correct = {"href": "https://www.instagram.com/todd/", "title": "Todd, Sr. Recruiter, Toronto"}
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.side_effect = [
+            [[{"href": TODD}]], [[wrong_role, wrong_location, wrong_name], [correct]],
+        ]
+        hatz.verify_company_profile.side_effect = [
+            ("Todd", "Senior Recruiter"), None, None, ("Morgan", "Sr. Recruiter"), ("Todd", "Sr. Recruiter"),
+        ]
+        options = CompanySearch("Acme", ("Senior Recruiter",), "Toronto", 1, "all")
+        self.assertEqual(discover_profiles(search, hatz, options), [
+            DiscoveredProfile("Todd", "Acme", "Senior Recruiter", TODD),
+            DiscoveredProfile("Todd", "Acme", "Sr. Recruiter", correct["href"], "instagram", f"linkedin:{TODD}"),
+        ])
+        for candidate in (wrong_role, wrong_location, wrong_name, correct):
+            hatz.verify_company_profile.assert_any_call(
+                candidate, "Acme", "Senior Recruiter", "Toronto", platform=INSTAGRAM,
+            )
+        hatz.chud_ai.assert_not_called()
+
+    def test_all_limit_counts_distinct_seed_profiles_even_when_names_and_titles_match(self):
+        other_todd = "https://www.linkedin.com/in/other-todd/"
+        instagram = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+        search.iter_profile_batches.side_effect = lambda query, stop_check=None, *, platform, **kwargs: (
+            iter([[{"href": TODD}, {"href": other_todd}, {"href": AMBER}]]) if platform is LINKEDIN
+            else iter([[{"href": instagram}]])
+        )
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        options = CompanySearch("Acme", ("Recruiter",), limit=2, platform="all")
+        self.assertEqual([profile.url for profile in discover_profiles(search, hatz, options)],
+                         [TODD, instagram, other_todd])
+        self.assertNotIn(AMBER, [call.args[0]["href"] for call in hatz.verify_company_profile.call_args_list])
+
+    def test_reverse_link_frees_a_people_slot_for_the_next_person(self):
+        instagram = "https://www.instagram.com/todd/"
+        search, hatz = Mock(), Mock()
+
+        def batches(query, stop_check=None, *, platform, max_results=5):
+            if max_results == 50:
+                urls = [TODD, AMBER] if platform is LINKEDIN else [instagram]
+            elif platform is LINKEDIN:
+                urls = [TODD]
+            else:
+                urls = []
+            return [[{"href": url} for url in urls]] if urls else []
+
+        search.iter_profile_batches.side_effect = batches
+        hatz.verify_company_profile.side_effect = lambda candidate, *args, **kwargs: (
+            "Amber" if candidate["href"] == AMBER else "Todd", "Recruiter"
+        )
+        options = CompanySearch("Acme", ("Recruiter",), limit=2, platform="all")
+        profiles = discover_profiles(search, hatz, options)
+        self.assertEqual([profile.url for profile in profiles], [TODD, instagram, AMBER])
+        self.assertEqual(profiles[0].person_key, profiles[1].person_key)
+        self.assertNotEqual(profiles[0].person_key, profiles[2].person_key)

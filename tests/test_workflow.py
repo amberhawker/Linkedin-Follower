@@ -273,7 +273,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             runner = self.runner(directory, AsyncMock(return_value="sent_request"),
                                  [Person("First", "Sales"), Person("Amber", "Sales")])
-            runner.engine.search_profile.side_effect = [[{"href": TODD}], [{"href": AMBER}]]
+            runner.engine.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": AMBER}]]]
             runner.hatz.chud_ai.side_effect = [HatzTransientProfileMatchError("ReadTimeout"), AMBER]
             diagnostics, statuses = [], []
             token = sink.set(diagnostics.append)
@@ -295,7 +295,43 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await runner.run_parallel(discovered=matches), RunResult())
             process.assert_awaited_once_with(AMBER)
             runner.import_data.assert_not_called()
-            runner.engine.search_profile.assert_not_called()
+            runner.engine.iter_profile_batches.assert_not_called()
+
+    async def test_all_workbook_searches_and_caches_each_platform_independently(self):
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, AsyncMock(), [Person("First", "Sales")])
+            runner.platform_selection = "all"
+            runner.engine.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": INSTAGRAM_TODD}]]]
+            runner.hatz.chud_ai.side_effect = [TODD, INSTAGRAM_TODD]
+            self.open_platform.side_effect = [
+                Mock(process=AsyncMock(return_value="sent_request")),
+                Mock(process=AsyncMock(return_value="already_following")),
+            ]
+            self.assertEqual(await runner.run_parallel(), RunResult((TODD, INSTAGRAM_TODD)))
+            self.assertEqual([call.kwargs["platform"] for call in runner.engine.iter_profile_batches.call_args_list],
+                             [LINKEDIN, INSTAGRAM])
+            for platform, url in ((LINKEDIN, TODD), (INSTAGRAM, INSTAGRAM_TODD)):
+                state = runner.state.for_platform(platform)
+                state.load()
+                self.assertEqual(state.lookup("First", "Sales"), url)
+                self.assertIn(url, state.completed)
+            self.assertEqual(await runner.run_parallel(), RunResult())
+            self.assertEqual(runner.engine.iter_profile_batches.call_count, 2)
+
+    async def test_workbook_url_opens_on_its_own_platform_in_single_and_all_modes(self):
+        for selection in ("linkedin", "all"):
+            with self.subTest(selection=selection), TemporaryDirectory() as directory:
+                process = AsyncMock(return_value="already_following")
+                runner = self.runner(directory, process)
+                runner.platform_selection = selection
+                path = Path(directory) / "urls.xlsx"
+                pd.DataFrame({"Organization": ["Acme"], "Profiles": [INSTAGRAM_TODD]}).to_excel(path, index=False)
+                runner.input_path = path
+                runner.import_data = lambda: Enrichinator.import_data(runner)
+                self.assertEqual(await runner.run_parallel(), RunResult((INSTAGRAM_TODD,)))
+                process.assert_awaited_once_with(INSTAGRAM_TODD)
+                self.open_platform.assert_awaited_once_with(INSTAGRAM, allow_login_wait=selection == "all")
+                runner.engine.iter_profile_batches.assert_not_called()
 
     async def test_single_browser_closes_a_profile_before_opening_another(self):
         with TemporaryDirectory() as directory:
@@ -330,7 +366,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner = self.runner(directory, process)
             runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
             (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
-            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.engine.iter_profile_batches.return_value = [[{"href": TODD}]]
             runner.hatz.chud_ai.return_value = TODD
 
             statuses = []
@@ -339,7 +375,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             statuses.clear()
             await runner.run_parallel(on_status=statuses.append)
             self.assertEqual([event.status for event in statuses], ["already_completed"])
-            runner.engine.search_profile.assert_called_once()
+            runner.engine.iter_profile_batches.assert_called_once()
             process.assert_not_awaited()
 
     async def test_discovery_name_change_preserves_legacy_completion_for_the_same_url(self):
@@ -364,7 +400,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             runner.state.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
             (Path(directory) / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
             other_todd = "https://www.linkedin.com/in/todd-at-data-ops/"
-            runner.engine.search_profile.return_value = [{"href": other_todd}]
+            runner.engine.iter_profile_batches.return_value = [[{"href": other_todd}]]
             runner.hatz.chud_ai.return_value = other_todd
 
             self.assertEqual(await runner.run_parallel(), RunResult((other_todd,)))
@@ -379,7 +415,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             default.cache_path.write_text(json.dumps({TODD: "Todd"}), encoding="utf-8")
             (root / "suceedlist.csv").write_text("Todd\n", encoding="utf-8")
             runner.state = RunState(root, profile_dir=root / "alternate")
-            runner.engine.search_profile.return_value = [{"href": TODD}]
+            runner.engine.iter_profile_batches.return_value = [[{"href": TODD}]]
             runner.hatz.chud_ai.return_value = TODD
             open_file = Path.open
 
@@ -434,7 +470,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             runner = self.runner(directory, process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
-            runner.engine.search_profile.side_effect = search
+            runner.engine.iter_profile_batches.side_effect = search
             task = asyncio.create_task(runner.run_parallel(stop_event=stop))
             await asyncio.wait_for(searching.wait(), timeout=2)
             await asyncio.wait_for(processed.wait(), timeout=2)
@@ -489,7 +525,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                 LoginRequiredError("Instagram login is required."),
                 Mock(process=process),
             ]
-            runner.engine.search_profile.return_value = [{"href": AMBER}]
+            runner.engine.iter_profile_batches.return_value = [[{"href": AMBER}]]
             runner.hatz.chud_ai.return_value = AMBER
             statuses = []
             result = await runner.run_parallel(on_status=statuses.append)
@@ -498,9 +534,9 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                              [False, True])
             self.assertTrue(any(event.status == "login_required" and event.platform == "instagram"
                                 for event in statuses))
-            self.assertEqual(runner.engine.search_profile.call_count, 1)
-            self.assertEqual(runner.engine.search_profile.call_args.args[0], "linkedin Amber Sales")
-            self.assertIs(runner.engine.search_profile.call_args.kwargs["platform"], LINKEDIN)
+            self.assertEqual(runner.engine.iter_profile_batches.call_count, 1)
+            self.assertEqual(runner.engine.iter_profile_batches.call_args.args[0], "linkedin Amber Sales")
+            self.assertIs(runner.engine.iter_profile_batches.call_args.kwargs["platform"], LINKEDIN)
 
     async def test_instagram_search_skips_linkedin_namesakes(self):
         with TemporaryDirectory() as directory:
@@ -513,10 +549,10 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             }), encoding="utf-8")
             runner.state = linkedin.for_platform(INSTAGRAM)
             runner.platform = INSTAGRAM
-            runner.engine.search_profile.return_value = []
+            runner.engine.iter_profile_batches.return_value = []
 
             self.assertEqual(await runner.run_parallel(), RunResult())
-            calls = runner.engine.search_profile.call_args_list
+            calls = runner.engine.iter_profile_batches.call_args_list
             self.assertEqual([call.args[0] for call in calls], [
                 INSTAGRAM.search_query("Todd", "Data Ops"),
                 INSTAGRAM.search_query("Amber", "Sales"),

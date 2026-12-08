@@ -18,12 +18,14 @@ import uvicorn
 from anyio import CancelScope
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from openpyxl import Workbook
 from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
+from linkedin_follower.Enrich import EXPORT_INPUT_COLUMNS, EXPORT_INPUT_SHEET, EXPORT_RESULTS_SHEET
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
-from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.web_access import CloudflareAccess
 from linkedin_follower.web_runs import (
@@ -41,6 +43,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class DiscoveryJob:
     id: str
+    platform: str = LINKEDIN.key
     stop: Event = field(default_factory=Event)
     state: str = "searching"
     searched: int = 0
@@ -59,7 +62,7 @@ class DiscoveryJob:
             buffer.append({"id": self.log_count, "message": message[:1000], "verbose": verbose})
 
     def view(self):
-        return {"id": self.id, "state": self.state, "searched": self.searched,
+        return {"id": self.id, "platform": self.platform, "state": self.state, "searched": self.searched,
                 "rejected": self.rejected, "log": sorted((*self.log, *self.verbose), key=lambda line: line["id"]),
                 "profiles": [asdict(profile) for profile in self.matches],
                 "run": self.run, "error": self.error}
@@ -70,6 +73,7 @@ class DiscoveryRequest(BaseModel):
     roles: list[str] = Field(max_length=10)
     location: str = Field(default="", max_length=150)
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    platform: str = LINKEDIN.key
 
 
 def same_origin(connection):
@@ -98,16 +102,16 @@ def login_page(failed=False):
 
 def dashboard(default_platform):
     platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
-                        f'{platform.name}</option>' for key, platform in PLATFORMS.items())
+                        f'{PLATFORMS[key].name if key in PLATFORMS else "All"}</option>' for key in platform_choices())
     return page("Dashboard", f"""<main><header class="app-header">
         <div class="brand"><h1>Follower<span class="brand-mark" aria-hidden="true">↗</span></h1>
-        <p class="brand-context">LinkedIn / Instagram</p></div>
+        <p class="brand-context">{" / ".join(platform.name for platform in PLATFORMS.values())}</p></div>
         <div class="readout" role="status"><span id="run-code">Run —</span>
         <span id="run-platform">—</span><span id="run-count">0 done</span><strong id="run-state">Idle</strong></div></header>
         <div class="layout"><section class="setup-panel" aria-labelledby="setup-heading">
         <h2 id="setup-heading"><span class="section-index" aria-hidden="true">01</span>New run</h2>
         <label class="source-field" for="source">Input<select id="source">
-        <option value="workbook">Workbook</option><option value="company">People search · LinkedIn</option></select>
+        <option value="workbook">Workbook</option><option value="company">People search</option></select>
         </label>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
@@ -118,6 +122,7 @@ def dashboard(default_platform):
         </div></details>
         </form>
         <form id="company-search" hidden>
+        <label>Search platform <select name="platform">{platforms}</select></label>
         <label>Company <input name="company" maxlength="150" required></label>
         <label>Roles (comma-separated) <input name="roles" maxlength="1500" required></label>
         <label>Location (optional) <input name="location" maxlength="150"></label>
@@ -137,13 +142,17 @@ def dashboard(default_platform):
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
         <button id="recheck" disabled>Recheck login</button></div></section>
-        <section class="wide profiles-panel" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading"><span class="section-index" aria-hidden="true">03</span>Profiles</h2></div>
+        <section class="wide profiles-panel" aria-labelledby="profiles-heading"><div class="heading"><h2 id="profiles-heading"><span class="section-index" aria-hidden="true">03</span>Profiles</h2>
+        <a id="export-sheet" hidden>Export Excel (.xlsx)</a></div>
         <div class="table" role="region" aria-label="Profiles table" tabindex="0"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div>
         <p class="empty-state" id="profiles-empty">Validate a workbook or find people to see profiles here.</p>
         <div class="run-controls"><footer id="summary">Total · 0 people · 0 done</footer>
         <div class="actions run-actions"><button class="primary" type="button" id="start" disabled>Start run</button>
-        <button type="button" id="stop" disabled>Stop</button></div></div></section>
+        <button type="button" id="stop" disabled>Stop</button></div></div>
+        <p id="discovery-start-note" hidden>Start run saves these URLs for later runs and opens profiles in your
+        Chrome, skipping profiles already completed. It tries to send a connection request on LinkedIn or
+        follow on Instagram. Nothing is sent before you start the run.</p></section>
         <section class="wide log-panel" aria-labelledby="log-heading"><div class="heading"><h2 id="log-heading"><span class="section-index" aria-hidden="true">04</span>Event log</h2>
         <button id="verbose" type="button" disabled aria-pressed="false">Verbose</button></div>
         <p class="empty-state" id="log-empty">Run activity will appear here.</p><ol id="log"></ol></section></div></main>
@@ -281,7 +290,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         skip_columns: str = "Phone", stop_column: str = "Data Confidence",
     ):
         current = manager(request)
-        if platform not in PLATFORMS or not organization_column.strip():
+        if platform not in platform_choices() or not organization_column.strip():
             raise HTTPException(422, "Choose a supported platform and an organization column.")
         options = RunOptions(platform, organization_column, [col.strip() for col in skip_columns.split(",") if col.strip()],
                              stop_column)
@@ -320,13 +329,14 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         except ValidationError as exc:
             raise HTTPException(422, "Enter valid company search fields.") from exc
         try:
-            return CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit)
+            return CompanySearch(fields.company, tuple(fields.roles), fields.location, fields.limit, fields.platform)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
     def save_discovery(current, query, owner, matches):
-        options = RunOptions(LINKEDIN.key, "Organization", ["Phone"], "Data Confidence", asdict(query))
-        run = current.store.new(upload_id(), options, len(matches), discovered=matches, owner=owner)
+        options = RunOptions(query.platform, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        people = len({match.person_key for match in matches})
+        run = current.store.new(upload_id(), options, people, discovered=matches, owner=owner)
         return run_view(current, run, owner)
 
     @app.post("/api/discover", status_code=201)
@@ -342,7 +352,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             except HatzProfileMatchError as exc:
                 raise HTTPException(502, str(exc)) from exc
         if not matches:
-            raise HTTPException(404, "No matching LinkedIn profiles found.")
+            platform = PLATFORMS.get(query.platform)
+            label = f"{platform.name} " if platform else ""
+            raise HTTPException(404, f"No matching {label}profiles found.")
         return save_discovery(current, query, owner_of(request), matches)
 
     @app.post("/api/discovery-jobs", status_code=202)
@@ -354,7 +366,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             raise HTTPException(409, "A people search is already running.")
         await lock.acquire()
         owner = owner_of(request)
-        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id())
+        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id(), platform=query.platform)
         loop = asyncio.get_running_loop()
 
         def progress(searched, matches, rejected=0):
@@ -432,28 +444,54 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             raise HTTPException(409, "That run is not active.")
         return run_view(current, current.store.get(run_id), owner)
 
+    def run_results(current, run):
+        company_search = run["options"].get("company_search")
+        results = {}
+        for event in current.store.events(run["id"]):
+            if company_search and event["type"] == "discovered":
+                profile = event["profile"]
+                identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
+                results[(identity, profile["url"])] = ("matched", profile["url"], profile["role"])
+            elif event["type"] == "status":
+                person = event["person"]
+                identity = (person["name"], person["organization"], event["platform"])
+                key = (identity, event["url"] if company_search else None)
+                role = results[key][2] if key in results else None
+                results[key] = (event["status"], event["url"], role)
+        return results
+
     @app.get("/api/runs/{run_id}/results.csv")
     async def export(request: Request, run_id: str):
         current = manager(request)
         run = run_for(current, run_id, owner_of(request))
-        company_search = run["options"].get("company_search")
-        results = {}
-        for event in current.store.events(run_id):
-            if company_search and event["type"] == "discovered":
-                profile = event["profile"]
-                identity = (profile["name"], profile["organization"], LINKEDIN.key)
-                results[(identity, profile["url"])] = ("matched", profile["url"])
-            elif event["type"] == "status":
-                person = event["person"]
-                identity = (person["name"], person["organization"], event["platform"])
-                results[(identity, event["url"] if company_search else None)] = (event["status"], event["url"])
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for (person, _), (status, url) in results.items():
+        for (person, _), (status, url, _) in run_results(current, run).items():
             writer.writerow(csv_cell(value) for value in (*person, status, url))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})
+
+    @app.get("/api/runs/{run_id}/results.xlsx")
+    async def export_sheet(request: Request, run_id: str):
+        current = manager(request)
+        run = run_for(current, run_id, owner_of(request))
+        if not run["options"].get("company_search"):
+            raise HTTPException(404, "This run has no discovery results.")
+        workbook = Workbook()
+        upload = workbook.active
+        upload.title = EXPORT_INPUT_SHEET
+        upload.append(EXPORT_INPUT_COLUMNS)
+        results = workbook.create_sheet(EXPORT_RESULTS_SHEET)
+        results.append(("Name", "Organization", "Role", "Platform", "URL", "Status"))
+        workbook.active = results
+        for ((name, organization, platform), _), (status, url, role) in run_results(current, run).items():
+            append_sheet_text(upload, (organization, url))
+            append_sheet_text(results, (name, organization, role, platform, url, status))
+        output = io.BytesIO()
+        workbook.save(output)
+        return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="results-{run_id}.xlsx"'})
 
     @app.websocket("/ws/{run_id}")
     async def stream(socket: WebSocket, run_id: str):
@@ -546,6 +584,13 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     return app
 
 
+def append_sheet_text(sheet, values):
+    sheet.append(values)
+    for cell in sheet[sheet.max_row]:
+        if cell.value is not None:
+            cell.data_type = "s"
+
+
 def csv_cell(value):
     value = value or ""
     return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
@@ -625,8 +670,8 @@ def serve(argv):
     if not os.getenv("HATZ_API_KEY", "").strip():
         parser.error("Set HATZ_API_KEY in .env or the environment before running.")
     default_platform = os.getenv("FOLLOWER_PLATFORM", LINKEDIN.key).strip().lower()
-    if default_platform not in PLATFORMS:
-        parser.error(f"Choose a supported FOLLOWER_PLATFORM: {', '.join(PLATFORMS)}.")
+    if default_platform not in platform_choices():
+        parser.error(f"Choose a supported FOLLOWER_PLATFORM: {', '.join(platform_choices())}.")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     state_dir = args.state_dir.expanduser()
     admins = tuple(email.strip().casefold() for email in os.getenv("WEB_ADMIN_EMAILS", "").split(",") if email.strip())

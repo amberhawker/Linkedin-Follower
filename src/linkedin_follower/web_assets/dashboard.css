@@ -109,6 +109,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 .display button:focus-visible { outline-color: var(--accent); }
 #notice { overflow-wrap: anywhere; margin-top: 12px; color: var(--danger); font-size: 13px; }
 #notice:empty { margin-top: 0; }
+#discovery-start-note { margin-top: 10px; }
 .wide { grid-column: 1 / -1; }
 .wide.profiles-panel { grid-column: 2; border-top: 1px solid var(--ink); }
 .log-panel { border-top: 1px solid var(--ink); background: var(--paper); }

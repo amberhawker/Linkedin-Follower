@@ -36,6 +36,7 @@ class FollowStatus(BaseModel):
 
 class Instagram(Platform):
     key = "instagram"
+    discovery_site = "instagram.com"
     name = "Instagram"
     login_url = "https://www.instagram.com/"
     match_rule = "Choose a personal Instagram profile with a single username in its URL. Never return posts, reels, stories, or non-Instagram domains."

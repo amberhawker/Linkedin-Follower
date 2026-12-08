@@ -10,6 +10,7 @@ class Platform(ABC):
     name: str
     login_url: str
     match_rule: str
+    discovery_site: str
     action_instruction: str
     action_attempts: int
     completed_outcomes: frozenset[str]

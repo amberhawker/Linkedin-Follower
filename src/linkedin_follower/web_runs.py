@@ -15,7 +15,7 @@ from linkedin_follower.discovery import DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError
 from linkedin_follower.live_chrome import LiveChrome
 from linkedin_follower.run_debug import sink
-from linkedin_follower.platforms import PLATFORMS
+from linkedin_follower.platforms import PLATFORMS, search_platforms
 from linkedin_follower.search_scraper import SearchScraper
 from linkedin_follower.setup import BrowserStartupError
 from linkedin_follower.state import RunState
@@ -309,11 +309,11 @@ def real_runner(state_dir, chrome_path, profile_dir, *, users=None):
         adapter = hatz_adapter()
         try:
             root, chrome_profile = users.paths(owner) if users is not None else (state_dir, profile_dir)
-            state = RunState(root, PLATFORMS[options.platform], profile_dir=chrome_profile)
+            state = RunState(root, search_platforms(options.platform)[0], profile_dir=chrome_profile)
             runner = Enrichinator(
                 adapter, SearchScraper(), BrowserDriver(adapter, chrome_path=chrome_path, live_view=live),
                 state, input_path=path, org_name=options.organization_column, skip_cols=options.skip_columns,
-                break_name=options.stop_column, single_browser=users is not None,
+                break_name=options.stop_column, single_browser=users is not None, platform_selection=options.platform,
             )
             return await runner.run_parallel(stop_event=stop_event, on_status=on_status, discovered=discovered)
         finally:

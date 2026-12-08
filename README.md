@@ -31,7 +31,7 @@ python run.py --platform instagram --input outreach.xlsx
 python run.py --input outreach.xlsx --organization-column Company --skip-columns Phone Notes --stop-column "Data Confidence"
 ```
 
-LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. If a person has a cached Instagram URL, it can still be followed in LinkedIn mode, and vice versa. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
+LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. Use `--platform all` to search every registered platform. URLs supplied in the workbook or already cached still open on their own platform. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
 
 If the public search engines are throttled, I can set `BRAVE_SEARCH_API_KEY` in `.env` to use the [Brave Web Search API](https://api-dashboard.search.brave.com/) for the Brave search step. Without a key, Follower uses the same public search engines as before.
 
@@ -55,7 +55,7 @@ Exit codes: `0` = finished (individual profiles can still fail or have no match)
 
 ## Find people at a company
 
-I use LinkedIn for this, not Instagram. To check the matches without opening Chrome or sending requests:
+Choose a platform or use `--platform all` to search across platforms. In All mode, `--limit` counts people rather than profiles. To check the matches without opening Chrome or sending connection requests:
 
 ```sh
 python run.py --platform linkedin --company "Acme" --role recruiter --role "talent partner" --location Toronto --limit 10 --dry-run
@@ -63,7 +63,7 @@ python run.py --platform linkedin --company "Acme" --role recruiter --role "tale
 
 Location is optional. Hatz checks the public search snippets for evidence of a current role; those snippets can be out of date. I get a list and a `company-search.csv` in my state directory (`data/` by default). I leave off `--dry-run` when I want to process the matches instead of using a workbook.
 
-In the dashboard I switch **Input** to **People search · LinkedIn**, enter comma-separated roles, and hit **Find people**. I review **Profiles** before I hit **Start run**. Workbook column settings are under **Workbook columns**.
+In the dashboard I switch **Input** to **People search**, choose a search platform, enter comma-separated roles, and hit **Find people**. I review **Profiles** before I hit **Start run**. **Export Excel (.xlsx)** downloads the matches without starting outreach. The file opens on the Results sheet and can be uploaded as-is in Workbook mode to use the saved URLs directly. Workbook column settings are under **Workbook columns**.
 
 ## Run it from another computer
 

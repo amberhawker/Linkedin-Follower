@@ -8,15 +8,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from linkedin_follower.discovery import DEFAULT_LIMIT, CompanySearch, discover_profiles, export_discovery
-from linkedin_follower.platforms import LINKEDIN, PLATFORMS
+from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices, search_platforms
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Find profiles and process connections or follows on LinkedIn and Instagram.")
-    parser.add_argument("--platform", choices=PLATFORMS, help="target platform (default: FOLLOWER_PLATFORM or linkedin)")
+    parser.add_argument("--platform", choices=platform_choices(), help="search platform (default: FOLLOWER_PLATFORM or linkedin)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--input", type=Path)
-    source.add_argument("--company", help="discover people at this company on LinkedIn")
+    source.add_argument("--company", help="discover people at this company")
     parser.add_argument("--role", action="append", help="role keyword; repeat for more roles")
     parser.add_argument("--location")
     parser.add_argument("--limit", type=int)
@@ -41,15 +41,13 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.platform is None:
         args.platform = os.getenv("FOLLOWER_PLATFORM", LINKEDIN.key).strip().lower()
-        if args.platform not in PLATFORMS:
-            parser.error(f"unsupported FOLLOWER_PLATFORM {args.platform!r}; choose from {', '.join(PLATFORMS)}")
+        if args.platform not in platform_choices():
+            parser.error(f"unsupported FOLLOWER_PLATFORM {args.platform!r}; choose from {', '.join(platform_choices())}")
     args.company_search = None
     if args.company is not None:
-        if args.platform != LINKEDIN.key:
-            parser.error("Company search is only supported on LinkedIn.")
         try:
             args.company_search = CompanySearch(args.company, tuple(args.role or ()), args.location or "",
-                                                DEFAULT_LIMIT if args.limit is None else args.limit)
+                                                DEFAULT_LIMIT if args.limit is None else args.limit, args.platform)
         except ValueError as exc:
             parser.error(str(exc))
     elif args.role is not None or args.location is not None or args.limit is not None or args.dry_run:
@@ -83,7 +81,7 @@ def main(argv=None) -> int:
     adapter = HatzAdapter(
         "https://ai.hatz.ai/v1/chat/completions", api_key, "anthropic.claude-haiku-4-5"
     )
-    platform = PLATFORMS[args.platform]
+    platform = search_platforms(args.platform)[0]
 
     async def run():
         try:
@@ -105,7 +103,7 @@ def main(argv=None) -> int:
             )
             runner = Enrichinator(
                 adapter, search, browser, state, input_path=args.input, org_name=args.organization_column,
-                skip_cols=args.skip_columns, break_name=args.stop_column,
+                skip_cols=args.skip_columns, break_name=args.stop_column, platform_selection=args.platform,
             )
             return await runner.run_parallel(discovered=matches)
         finally:

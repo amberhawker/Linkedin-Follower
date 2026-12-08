@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 import uvicorn
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from requests import HTTPError, ReadTimeout
 from starlette.websockets import WebSocketDisconnect
 
@@ -427,6 +428,50 @@ class TestWeb(TestCase):
         self.assertIn("Hatz", response.json()["detail"])
         self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
 
+    def test_all_platform_choices_and_discovery_csv(self):
+        profile = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL, "instagram")
+        discover = AsyncMock(return_value=[profile])
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            page = client.get("/").text
+            self.assertEqual(page.count('<option value="all">All</option>'), 2)
+            self.assertEqual(page.count('<option value="linkedin" selected>LinkedIn</option>'), 2)
+            upload = client.post("/api/runs?platform=all", content=self.workbook())
+            self.assertEqual(upload.status_code, 201)
+            self.assertEqual(upload.json()["options"]["platform"], "all")
+            fields = {"company": "Acme", "roles": ["Recruiter"], "platform": "all"}
+            self.assertEqual(client.post("/api/discover", json={**fields, "platform": "bad"}).status_code, 422)
+            response = client.post("/api/discover", json=fields)
+            self.assertEqual(response.status_code, 201)
+            run = response.json()
+            self.assertEqual(run["options"]["platform"], "all")
+            discover.assert_awaited_once_with(CompanySearch("Acme", ("Recruiter",), platform="all"))
+            csv_text = client.get(f"/api/runs/{run['id']}/results.csv").text
+            self.assertEqual(list(csv.DictReader(io.StringIO(csv_text))), [
+                {"name": "Todd", "organization": "Acme", "platform": "instagram",
+                 "status": "matched", "url": TODD_URL},
+            ])
+            job_response = client.post("/api/discovery-jobs", json=fields)
+            self.assertEqual(job_response.status_code, 202)
+            route = f"/api/discovery-jobs/{job_response.json()['id']}"
+            job = self.wait_for_discovery(client, route, lambda job: job["state"] != "searching")
+            self.assertEqual(job["state"], "ready")
+            self.assertEqual(job["platform"], "all")
+            self.assertEqual(job["profiles"][0]["platform"], "instagram")
+
+    def test_discovery_receipt_counts_linked_profiles_once_and_keeps_distinct_namesakes(self):
+        first = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
+        linked = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL, "instagram", first.person_key)
+        namesake = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/other-todd/")
+        discover = AsyncMock(return_value=[first, linked, namesake])
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discover", json={"company": "Acme", "roles": ["Recruiter"], "platform": "all"})
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["people"], 2)
+            csv_text = client.get(f"/api/runs/{response.json()['id']}/results.csv").text
+            self.assertEqual(len(list(csv.DictReader(io.StringIO(csv_text)))), 3)
+
     def test_transient_hatz_outage_is_an_error_in_both_discovery_endpoints(self):
         self.sign_in()
         fields = {"company": "Acme", "roles": ["recruiter"]}
@@ -524,6 +569,38 @@ class TestWeb(TestCase):
                         if expected == "failed":
                             self.assertEqual(job["error"], "People search failed. Try again.")
 
+    def test_ready_discovery_exports_a_reusable_excel_sheet_without_starting(self):
+        profile = DiscoveredProfile("=1+1", "Acme", "Recruiter", TODD_URL, "instagram")
+        execute = AsyncMock()
+        with TestClient(create_app(self.directory, password="test-only", execute=execute,
+                                   discover=AsyncMock(return_value=[profile]))) as client:
+            client.post("/login", data={"password": "test-only"})
+            ready = client.post("/api/discover", json={"company": "Acme", "roles": ["Recruiter"], "platform": "all"})
+            self.assertEqual(ready.status_code, 201)
+            run_id = ready.json()["id"]
+            sheet = client.get(f"/api/runs/{run_id}/results.xlsx")
+            self.assertEqual(sheet.status_code, 200)
+            self.assertEqual(sheet.headers["content-type"],
+                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.assertEqual(sheet.headers["content-disposition"], f'attachment; filename="results-{run_id}.xlsx"')
+            workbook = load_workbook(io.BytesIO(sheet.content))
+            self.assertEqual(workbook.active.title, "Results")
+            self.assertEqual(list(workbook.active.values), [
+                ("Name", "Organization", "Role", "Platform", "URL", "Status"),
+                (profile.name, profile.organization, profile.role, profile.platform, profile.url, "matched"),
+            ])
+            self.assertEqual(workbook.active["A2"].data_type, "s")
+            reupload = client.post("/api/runs?platform=all", content=sheet.content)
+            self.assertEqual(reupload.status_code, 201)
+            self.assertEqual(reupload.json()["people"], 1)
+            customized = client.post("/api/runs", params={
+                "platform": "all", "organization_column": "Company",
+                "skip_columns": "URL", "stop_column": "Organization",
+            }, content=sheet.content)
+            self.assertEqual(customized.status_code, 201, customized.text)
+            self.assertEqual(customized.json()["people"], 1)
+            execute.assert_not_awaited()
+
     def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
         todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
         amber = DiscoveredProfile("Amber", "Acme", "Recruiter", "https://www.linkedin.com/in/amber/")
@@ -551,4 +628,11 @@ class TestWeb(TestCase):
             rows = list(csv.DictReader(io.StringIO(response.text)))
             self.assertEqual([(row["name"], row["status"], row["url"]) for row in rows], [
                 ("Todd", "sent_request", todd.url), ("Amber", "matched", amber.url),
+            ])
+            response = client.get(f"/api/runs/{run_id}/results.xlsx")
+            self.assertEqual(response.status_code, 200)
+            sheet = load_workbook(io.BytesIO(response.content)).active
+            self.assertEqual(list(sheet.values)[1:], [
+                ("Todd", "Acme", "Recruiter", "linkedin", todd.url, "sent_request"),
+                ("Amber", "Acme", "Recruiter", "linkedin", amber.url, "matched"),
             ])
