@@ -1,5 +1,7 @@
+import asyncio
 import io
 import os
+import signal
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -573,6 +575,26 @@ class TestDiscovery(TestCase):
             ])
             self.assertEqual((code, path.read_text(encoding="utf-8")), (1, "previous results\n"))
             browser.assert_not_called()
+
+    def test_cli_find_all_signals_the_search_worker_on_ctrl_c(self):
+        callbacks = []
+
+        async def interrupt_search(*args, stop_check):
+            callbacks.append(stop_check)
+            self.assertFalse(stop_check())
+            signal.raise_signal(signal.SIGINT)
+            await asyncio.sleep(0)
+
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch(
+            "linkedin_follower.hatz.HatzAdapter", return_value=Mock(aclose=AsyncMock())
+        ), patch("linkedin_follower.cli.asyncio.to_thread", side_effect=interrupt_search):
+            path = Path(directory) / "company-search.csv"
+            path.write_text("previous results\n", encoding="utf-8")
+            code = main(["--company", "Acme", "--role", "recruiter", "--find-all", "--state-dir", directory, "--dry-run"])
+            self.assertEqual((code, path.read_text(encoding="utf-8")), (130, "previous results\n"))
+
+        self.assertEqual(len(callbacks), 1)
+        self.assertTrue(callbacks[0]())
 
     def test_dry_run_keeps_previous_csv_when_a_timeout_leaves_no_verified_matches(self):
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"HATZ_API_KEY": "test"}), patch.object(

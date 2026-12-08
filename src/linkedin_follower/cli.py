@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from threading import Event
 
 from dotenv import load_dotenv
 
@@ -91,7 +92,13 @@ def main(argv=None) -> int:
             search = SearchScraper(args.engines)
             matches = None
             if args.company_search is not None:
-                matches = await asyncio.to_thread(discover_profiles, search, adapter, args.company_search)
+                stop = Event()
+                try:
+                    matches = await asyncio.to_thread(discover_profiles, search, adapter, args.company_search,
+                                                      stop_check=stop.is_set)
+                except asyncio.CancelledError:
+                    stop.set()
+                    raise
                 if args.dry_run:
                     path = args.state_dir.expanduser() / "company-search.csv"
                     export_discovery(path, matches)
