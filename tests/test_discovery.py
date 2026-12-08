@@ -21,7 +21,7 @@ AMBER = "https://www.linkedin.com/in/amber/"
 
 
 class TestDiscovery(TestCase):
-    def test_brave_api_replaces_throttled_public_backend_when_key_is_configured(self):
+    def test_brave_api_runs_after_yahoo_when_yahoo_has_no_profiles(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper()
         search._wait = Mock(return_value=False)
@@ -40,6 +40,16 @@ class TestDiscovery(TestCase):
             params={"q": "linkedin Todd Acme", "count": 5, "offset": 0, "result_filter": "web"},
             headers={"X-Subscription-Token": "test-token"}, timeout=10, allow_redirects=False,
         )
+
+    def test_yahoo_profile_does_not_use_brave_api_quota(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper()
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": TODD}])
+        with patch("linkedin_follower.search_scraper.requests.get") as request:
+            self.assertEqual(search.search_profile("linkedin Todd Acme"), [{"href": TODD}])
+        request.assert_not_called()
+        self.assertEqual(search.last_provider, "yahoo")
 
     def test_brave_api_error_falls_through_and_no_key_keeps_public_brave(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
@@ -72,19 +82,43 @@ class TestDiscovery(TestCase):
         self.assertEqual([(call.kwargs["params"]["count"], call.kwargs["params"]["offset"])
                           for call in request.call_args_list], [(20, 0), (20, 1)])
 
+    def test_default_backend_order_with_and_without_brave_api_key(self):
+        for key, expected in (
+            ("test-token", ["yahoo", "Brave API", "duckduckgo"]),
+            ("", ["yahoo", "brave", "duckduckgo"]),
+        ):
+            with self.subTest(api=bool(key)), patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": key}):
+                search = SearchScraper()
+                search._wait = Mock(return_value=False)
+                attempts = []
+
+                def scraped(*args, backend, **kwargs):
+                    attempts.append(backend)
+                    return []
+
+                def api(*args):
+                    attempts.append("Brave API")
+                    return []
+
+                search.engine.text = Mock(side_effect=scraped)
+                search._brave_api_results = Mock(side_effect=api)
+                self.assertEqual(list(search.iter_profile_batches("Acme")), [])
+                self.assertEqual(attempts, expected)
+
     def test_brave_api_routes_explicit_brave_out_of_a_ddgs_group(self):
-        args = parse_args(["--engines", "brave,duckduckgo"])
+        args = parse_args(["--engines", "yahoo,brave,duckduckgo"])
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(args.engines)
         search._wait = Mock(return_value=False)
-        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        search.engine.text = Mock(side_effect=[[], [{"href": AMBER}]])
         payload = {"web": {"results": [{"url": TODD}]}}
         with patch("linkedin_follower.search_scraper.requests.get",
                    return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
             batches = list(search.iter_profile_batches("Acme"))
         self.assertEqual([[row["href"] for row in batch] for batch in batches], [[TODD], [AMBER]])
         request.assert_called_once()
-        search.engine.text.assert_called_once_with("Acme", max_results=5, backend="duckduckgo")
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["yahoo", "duckduckgo"])
 
     def test_brave_api_does_not_send_empty_group_entries_to_ddgs(self):
         args = parse_args(["--engines", "brave,"])
@@ -164,6 +198,27 @@ class TestDiscovery(TestCase):
         self.assertEqual(search.search_profile("todd"), [{"href": TODD}])
         search.engine.text.assert_called_once()
 
+    def test_people_search_uses_fallback_after_later_brave_page_hits_limit(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper()
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(side_effect=[[], [{"href": AMBER}]])
+        payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
+        pages = [Mock(status_code=200, json=Mock(return_value=payload)), Mock(status_code=429)]
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        hatz._profile_match = Mock(side_effect=[
+            'The company is not clear. {"reason":"company"}',
+            'Verified current role. {"name":"Amber","role":"Recruiter"}',
+        ])
+        with patch("linkedin_follower.search_scraper.requests.get", side_effect=pages), \
+             self.assertLogs("linkedin_follower.search_scraper", "WARNING"):
+            self.assertEqual(discover_profiles(search, hatz, CompanySearch("Acme", ("recruiter",), limit=1)),
+                             [DiscoveredProfile("Amber", "Acme", "Recruiter", AMBER)])
+        self.assertEqual(hatz._profile_match.call_count, 2)
+        self.assertEqual(search.last_provider, "duckduckgo")
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["yahoo", "duckduckgo"])
+
     def test_workbook_match_tries_later_providers_after_hatz_rejects_first_batch(self):
         search = SearchScraper(("yahoo", "brave", "duckduckgo"))
         search.brave_api_key = ""
@@ -193,6 +248,53 @@ class TestDiscovery(TestCase):
         self.assertEqual([call.args[0] for call in search._wait.call_args_list[1:]], [20])
         hatz.verify_company_profile.assert_not_called()
 
+    def test_company_discovery_skips_yahoo_title_with_multiple_profile_results(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
+            search = SearchScraper(["yahoo", "duckduckgo"])
+        search._wait = Mock(return_value=False)
+        glued = {
+            "href": "https://www.linkedin.com/in/apenwarr/",
+            "title": "Avery Pennarun - Tailscale | LinkedIn"
+                     "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"
+                     "Alex Grekaner – Senior Software Engineer at Tailscale | LinkedIn",
+        }
+        emoji_glued = {
+            "href": "https://www.linkedin.com/in/engineer/",
+            "title": "Avery Pennarun - Tailscale | LinkedIn🚀 Roberto Caputo - Software Engineer | LinkedIn",
+        }
+        clean = {"href": "https://www.linkedin.com/in/robertocaputo/",
+                 "title": "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"}
+        search.engine.text = Mock(side_effect=[[glued, emoji_glued], [clean]])
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Roberto Caputo", "Software Engineer")
+        messages = []
+        token = sink.set(messages.append)
+        try:
+            matches = discover_profiles(search, hatz, CompanySearch("Tailscale", ("Software",), limit=1))
+        finally:
+            sink.reset(token)
+
+        self.assertEqual([match.url for match in matches], [clean["href"]])
+        hatz.verify_company_profile.assert_called_once_with(
+            clean, "Tailscale", "Software", "", platform=LINKEDIN)
+        for result in (glued, emoji_glued):
+            self.assertIn(f"Search · yahoo · dropped combined result title · {result['href']}", messages)
+
+    def test_scraped_titles_can_mention_the_platform_before_the_final_suffix(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
+            search = SearchScraper(["yahoo"])
+        search._wait = Mock(return_value=False)
+        results = [
+            {"href": TODD, "title": "Jane Doe - Recruiter | LinkedIn Talent Solutions | LinkedIn"},
+            {"href": AMBER, "title": "Jane Doe | LinkedIn Ads Specialist | LinkedIn"},
+            {"href": TODD, "title": "Jane Doe | LinkedIn…"},
+            {"href": AMBER, "title": "Jane Doe | LinkedIn."},
+            {"href": TODD, "title": "Jane Doe | LinkedIn\u00a0Ads Specialist"},
+        ]
+        search.engine.text = Mock(return_value=results)
+
+        self.assertEqual(search.search_profile("Jane Doe"), results)
+
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         hatz._profile_match = Mock(side_effect=['null', '{"name":"Todd"}', '{"name":"Amber","role":"Recruiter"}'])
@@ -213,6 +315,67 @@ class TestDiscovery(TestCase):
         finally:
             sink.reset(token)
         self.assertEqual(messages, [f"Hatz · rejected Amber at Acme · {AMBER} · role"])
+
+    def test_verifier_extracts_the_last_decision_from_wrapped_replies(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidate = {"title": "Roberto Caputo - Software Engineer at Tailscale", "href": TODD}
+        for answer, expected, reason in (
+            ('**Analysis:** Company: Tailscale ✓; Role: Software Engineer ✓.\n'
+             '{"name":"Roberto Caputo","role":"Software Engineer"}\n'
+             'Evidence: {"company":"Tailscale"}', ("Roberto Caputo", "Software Engineer"), None),
+            ('Verified result:\n```json\n{"name":"Roberto Caputo","role":"Software Engineer"}\n```',
+             ("Roberto Caputo", "Software Engineer"), None),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}. '
+             'Updated assessment: the listing is for a past role. {"reason":"role"}', None, "role"),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
+             'Uncertain after checking the listing:\n```json\nnull\n```', None, "no verified match"),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
+             'Final decision: null', None, "no verified match"),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
+             'Final decision: **null**. ', None, "no verified match"),
+            ('{"name":"Roberto Caputo","role":"Software Engineer"}\nThis is not null because the role matches.',
+             ("Roberto Caputo", "Software Engineer"), None),
+            ('{"name":"Roberto Caputo","role":"Software Engineer"}\nEvidence: {"location":null}',
+             ("Roberto Caputo", "Software Engineer"), None),
+        ):
+            with self.subTest(answer=answer):
+                hatz._profile_match = Mock(return_value=answer)
+                messages = []
+                token = sink.set(messages.append)
+                try:
+                    self.assertEqual(hatz.verify_company_profile(candidate, "Tailscale", "Software", ""), expected)
+                finally:
+                    sink.reset(token)
+                if reason:
+                    self.assertEqual(messages, [f"Hatz · rejected {candidate['title']} · {TODD} · {reason}"])
+                self.assertIn("Do not include analysis, Markdown", hatz._profile_match.call_args.args[0])
+
+    def test_workbook_verifier_extracts_only_an_unambiguous_candidate_url(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD}, {"href": AMBER}]
+        for answer, expected in (
+            (TODD, TODD),
+            (TODD.replace("https://", "HTTPS://"), TODD),
+            (f"**Analysis:** Todd works at Acme.\nBest match: [Todd]({TODD}).", TODD),
+            ("Best match: https://linkedin.com/in/todd.", TODD),
+            (f"Analysis: Todd works at Acme.\n```\n{TODD}\n```", TODD),
+            ("The match is https://www.linkedin.com/in/someone-else/", None),
+            (f"The two possible profiles are {TODD} and {AMBER}.", None),
+            (f"Analysis: {TODD} looks promising.\nSelected URL: <URL>", None),
+            (f"Analysis: compared {AMBER} to {TODD}.\nSelected URL: {TODD}", TODD),
+            (f"I can't verify {TODD}.", None),
+            (f"{TODD} does not match.\nnone", None),
+            ("none", None),
+        ):
+            with self.subTest(answer=answer):
+                hatz._profile_match = Mock(return_value=answer)
+                self.assertEqual(hatz.chud_ai(candidates, "Todd", "Acme"), expected)
+
+    def test_profile_url_normalization_ignores_parenthesized_query_parameters(self):
+        for platform, url in ((LINKEDIN, TODD), (INSTAGRAM, "https://www.instagram.com/todd/")):
+            with self.subTest(platform=platform.key):
+                self.assertEqual(platform.profile_url(f"{url}?trk=source(campaign)"), url)
+                self.assertEqual(platform.profile_url(f"{url}?trk=source"), url)
 
     def test_company_search_skips_transient_hatz_errors_and_checks_the_next_candidate(self):
         unavailable = Response()

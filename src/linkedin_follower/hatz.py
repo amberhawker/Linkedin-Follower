@@ -279,7 +279,50 @@ class HatzAdapter:
             f"Which URL is the best {platform.name} profile match? Reply with just the URL, or 'none'."
         )
         answer = self._profile_match(system_prompt, user_message)
-        return answer if answer and answer.lower() != "none" else None
+        url_pattern = re.compile(r"""https?://[^\s<>"'`()\[\]{}]+""", re.IGNORECASE)
+        if not answer or re.search(r"\bnone\b", url_pattern.sub("", answer), re.IGNORECASE):
+            return None
+        lines = [line.strip() for line in answer.splitlines() if line.strip() and not line.strip().startswith("```")]
+        if not lines:
+            return None
+        selection = url_pattern.sub("URL", lines[-1])
+        if not re.fullmatch(
+            r"""(?:(?:the )?(?:best |correct |selected )?(?:match|profile|url)\s*(?::|is)\s*)?"""
+            r"""["'<*` ]*(?:\[[^\]]+\]\()?URL[)>"'*`.,;! ]*""",
+            selection, re.IGNORECASE,
+        ):
+            return None
+        candidates = {platform.profile_url(result.get("href") or "") for result in search_results}
+        urls = set()
+        for url in url_pattern.findall(lines[-1]):
+            normalized = platform.profile_url(url)
+            if normalized not in candidates:
+                normalized = platform.profile_url(url.rstrip(".,;!"))
+            if not normalized or normalized not in candidates:
+                return None
+            urls.add(normalized)
+        return next(iter(urls)) if len(urls) == 1 else None
+
+    @staticmethod
+    def _company_decision(answer: str | None) -> dict | None:
+        if not answer:
+            return None
+        decoder = json.JSONDecoder()
+        decision = None
+        end = 0
+        for token in re.finditer(r"\{|\[|\bnull\b(?=[\s`*.,!?;:~)\]]*\Z)", answer):
+            if token.start() < end:
+                continue
+            if token[0] == "null":
+                decision = None
+                continue
+            try:
+                value, end = decoder.raw_decode(answer, token.start())
+            except ValueError:
+                continue
+            if isinstance(value, dict) and set(value) in ({"name", "role"}, {"reason"}):
+                decision = value
+        return decision
 
     def verify_company_profile(self, candidate, company, role, location, *, platform: Platform = LINKEDIN) -> tuple[str, str] | None:
         answer = self._profile_match(
@@ -289,13 +332,11 @@ class HatzAdapter:
             "the requested location if specified. Past jobs, company mentions, and uncertain matches do not count. "
             'Return only JSON {"name":"full name","role":"current title"} for a match, or '
             '{"reason":"company|role|location|insufficient evidence"} for a rejection '
-            '(choose one reason), or null if uncertain.',
+            '(choose one reason), or null if uncertain. '
+            "Do not include analysis, Markdown, code fences, or any other text.",
             json.dumps({"company": company, "role": role, "location": location, "result": candidate}),
         )
-        try:
-            match = json.loads(answer) if answer else None
-        except ValueError:
-            match = None
+        match = self._company_decision(answer)
         if isinstance(match, dict) and set(match) == {"name", "role"}:
             name, title = match["name"], match["role"]
             if all(isinstance(value, str) and 0 < len(value.strip()) <= 150 for value in (name, title)):
