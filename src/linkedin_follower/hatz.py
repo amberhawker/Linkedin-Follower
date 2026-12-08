@@ -310,7 +310,7 @@ class HatzAdapter:
         decoder = json.JSONDecoder()
         decision = None
         end = 0
-        for token in re.finditer(r"\{|\[|\bnull\b", answer):
+        for token in re.finditer(r"\{|\[|\bnull\b(?=[\s`*.,!?;:~)\]]*\Z)", answer):
             if token.start() < end:
                 continue
             if token[0] == "null":

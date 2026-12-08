@@ -331,6 +331,10 @@ class TestDiscovery(TestCase):
              'Uncertain after checking the listing:\n```json\nnull\n```', None, "no verified match"),
             ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
              'Final decision: null', None, "no verified match"),
+            ('Initial guess: {"name":"Roberto Caputo","role":"Software Engineer"}.\n'
+             'Final decision: **null**. ', None, "no verified match"),
+            ('{"name":"Roberto Caputo","role":"Software Engineer"}\nThis is not null because the role matches.',
+             ("Roberto Caputo", "Software Engineer"), None),
             ('{"name":"Roberto Caputo","role":"Software Engineer"}\nEvidence: {"location":null}',
              ("Roberto Caputo", "Software Engineer"), None),
         ):
