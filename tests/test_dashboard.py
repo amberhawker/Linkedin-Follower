@@ -28,18 +28,24 @@ class TestDashboard(TestCase):
             get('source').value = 'workbook';
             const options = {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                 stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter']}};
-            const item = {id: 'acme', state: 'ready', options, people: 2, completed: 1, stopped_platforms: []};
+            const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 1, stopped_platforms: []};
+            const ready = {...item, id: 'acme-ready', state: 'ready', completed: 0};
             vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {
-                document: {getElementById: get}, Option: class {}, WebSocket: class {}, URL,
+                document: {getElementById: get}, Option: class {}, WebSocket: class { close() {} }, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
-                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [item]})}),
+                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [item, ready]})}),
             });
-            setImmediate(() => {
+            setImmediate(async () => {
                 assert.equal(get('source').value, 'company');
                 assert.equal(company.company.value, 'Acme');
                 assert.equal(company.platform.value, 'all');
                 assert.equal(get('summary').textContent, 'Total · 2 people · 1 done');
+                assert.equal(get('discovery-start-note').hidden, true);
+                get('history').value = ready.id;
+                await get('history').onchange();
                 assert.equal(get('discovery-start-note').hidden, false);
+                assert.equal(get('export-sheet').hidden, false);
+                assert.equal(get('export-sheet').href, '/api/runs/acme-ready/results.xlsx');
                 get('source').value = 'workbook';
                 get('source').change();
                 assert.equal(get('setup').hidden, false);

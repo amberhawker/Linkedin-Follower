@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pandas as pd
 import uvicorn
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from requests import HTTPError, ReadTimeout
 from starlette.websockets import WebSocketDisconnect
 
@@ -568,6 +569,32 @@ class TestWeb(TestCase):
                         if expected == "failed":
                             self.assertEqual(job["error"], "People search failed. Try again.")
 
+    def test_ready_discovery_exports_a_reusable_excel_sheet_without_starting(self):
+        profile = DiscoveredProfile("=1+1", "Acme", "Recruiter", TODD_URL, "instagram")
+        execute = AsyncMock()
+        with TestClient(create_app(self.directory, password="test-only", execute=execute,
+                                   discover=AsyncMock(return_value=[profile]))) as client:
+            client.post("/login", data={"password": "test-only"})
+            ready = client.post("/api/discover", json={"company": "Acme", "roles": ["Recruiter"], "platform": "all"})
+            self.assertEqual(ready.status_code, 201)
+            run_id = ready.json()["id"]
+            sheet = client.get(f"/api/runs/{run_id}/results.xlsx")
+            self.assertEqual(sheet.status_code, 200)
+            self.assertEqual(sheet.headers["content-type"],
+                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.assertEqual(sheet.headers["content-disposition"], f'attachment; filename="results-{run_id}.xlsx"')
+            workbook = load_workbook(io.BytesIO(sheet.content))
+            self.assertEqual(workbook.active.title, "Results")
+            self.assertEqual(list(workbook.active.values), [
+                ("Name", "Organization", "Role", "Platform", "URL", "Status"),
+                (profile.name, profile.organization, profile.role, profile.platform, profile.url, "matched"),
+            ])
+            self.assertEqual(workbook.active["A2"].data_type, "s")
+            reupload = client.post("/api/runs?platform=all", content=sheet.content)
+            self.assertEqual(reupload.status_code, 201)
+            self.assertEqual(reupload.json()["people"], 1)
+            execute.assert_not_awaited()
+
     def test_stopped_company_run_exports_processed_and_unqueued_matches(self):
         todd = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
         amber = DiscoveredProfile("Amber", "Acme", "Recruiter", "https://www.linkedin.com/in/amber/")
@@ -595,4 +622,11 @@ class TestWeb(TestCase):
             rows = list(csv.DictReader(io.StringIO(response.text)))
             self.assertEqual([(row["name"], row["status"], row["url"]) for row in rows], [
                 ("Todd", "sent_request", todd.url), ("Amber", "matched", amber.url),
+            ])
+            response = client.get(f"/api/runs/{run_id}/results.xlsx")
+            self.assertEqual(response.status_code, 200)
+            sheet = load_workbook(io.BytesIO(response.content)).active
+            self.assertEqual(list(sheet.values)[1:], [
+                ("Todd", "Acme", "Recruiter", "linkedin", todd.url, "sent_request"),
+                ("Amber", "Acme", "Recruiter", "linkedin", amber.url, "matched"),
             ])

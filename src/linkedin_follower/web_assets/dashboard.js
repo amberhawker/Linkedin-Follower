@@ -83,6 +83,9 @@ function render() {
     byId('stop').disabled = pending || (!queued && (active === null || run?.id !== active || run.state !== 'running'));
     byId('export').hidden = !run || run.owned === false || run.state === 'ready' || queued;
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
+    const sheet = byId('export-sheet');
+    sheet.hidden = !run?.options.company_search || run.owned === false;
+    if (!sheet.hidden) sheet.href = `/api/runs/${run.id}/results.xlsx`;
     byId('mode').textContent = control ? 'Control active' : 'View only';
     byId('control').disabled = !login || !frame;
     byId('control').textContent = control ? 'Release control' : 'Take control';

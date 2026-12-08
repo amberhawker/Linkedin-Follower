@@ -18,6 +18,7 @@ import uvicorn
 from anyio import CancelScope
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from openpyxl import Workbook
 from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
@@ -138,7 +139,8 @@ def dashboard(default_platform):
         <p id="login-status" role="status" hidden></p>
         <div class="actions"><button id="control" disabled aria-pressed="false">Take control</button>
         <button id="recheck" disabled>Recheck login</button></div></section>
-        <section class="wide receipt"><h2>Profile receipt</h2>
+        <section class="wide receipt"><div class="heading"><h2>Profile receipt</h2>
+        <a id="export-sheet" hidden>Export Excel (.xlsx)</a></div>
         <div class="table"><table><thead><tr><th>Person</th><th>Organization</th><th>Platform</th><th>Status</th></tr></thead>
         <tbody id="profiles"></tbody></table></div><footer id="summary">Total · 0 people · 0 done</footer></section>
         <section class="wide"><div class="heading"><h2>Event log</h2>
@@ -432,28 +434,54 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             raise HTTPException(409, "That run is not active.")
         return run_view(current, current.store.get(run_id), owner)
 
+    def run_results(current, run):
+        company_search = run["options"].get("company_search")
+        results = {}
+        for event in current.store.events(run["id"]):
+            if company_search and event["type"] == "discovered":
+                profile = event["profile"]
+                identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
+                results[(identity, profile["url"])] = ("matched", profile["url"], profile["role"])
+            elif event["type"] == "status":
+                person = event["person"]
+                identity = (person["name"], person["organization"], event["platform"])
+                key = (identity, event["url"] if company_search else None)
+                role = results[key][2] if key in results else None
+                results[key] = (event["status"], event["url"], role)
+        return results
+
     @app.get("/api/runs/{run_id}/results.csv")
     async def export(request: Request, run_id: str):
         current = manager(request)
         run = run_for(current, run_id, owner_of(request))
-        company_search = run["options"].get("company_search")
-        results = {}
-        for event in current.store.events(run_id):
-            if company_search and event["type"] == "discovered":
-                profile = event["profile"]
-                identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
-                results[(identity, profile["url"])] = ("matched", profile["url"])
-            elif event["type"] == "status":
-                person = event["person"]
-                identity = (person["name"], person["organization"], event["platform"])
-                results[(identity, event["url"] if company_search else None)] = (event["status"], event["url"])
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for (person, _), (status, url) in results.items():
+        for (person, _), (status, url, _) in run_results(current, run).items():
             writer.writerow(csv_cell(value) for value in (*person, status, url))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})
+
+    @app.get("/api/runs/{run_id}/results.xlsx")
+    async def export_sheet(request: Request, run_id: str):
+        current = manager(request)
+        run = run_for(current, run_id, owner_of(request))
+        if not run["options"].get("company_search"):
+            raise HTTPException(404, "This run has no discovery results.")
+        workbook = Workbook()
+        upload = workbook.active
+        upload.title = "Workbook input"
+        upload.append(("Organization", "URL"))
+        results = workbook.create_sheet("Results")
+        results.append(("Name", "Organization", "Role", "Platform", "URL", "Status"))
+        workbook.active = results
+        for ((name, organization, platform), _), (status, url, role) in run_results(current, run).items():
+            append_sheet_text(upload, (organization, url))
+            append_sheet_text(results, (name, organization, role, platform, url, status))
+        output = io.BytesIO()
+        workbook.save(output)
+        return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="results-{run_id}.xlsx"'})
 
     @app.websocket("/ws/{run_id}")
     async def stream(socket: WebSocket, run_id: str):
@@ -544,6 +572,13 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     return app
+
+
+def append_sheet_text(sheet, values):
+    sheet.append(values)
+    for cell in sheet[sheet.max_row]:
+        if cell.value is not None:
+            cell.data_type = "s"
 
 
 def csv_cell(value):

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import RunResult
+from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.state import RunState
 from linkedin_follower.web import create_app, serve
 from linkedin_follower.web_access import JWKS_REFRESH_INTERVAL, CloudflareAccess
@@ -161,6 +162,20 @@ class TestWebAccess(TestCase):
                             self.fail("Cross-user or unauthenticated live view was accepted.")
                 self.assertEqual(client.post(f"{route}/stop", headers=amber).status_code, 404)
                 self.assertEqual(client.post(f"{route}/stop", headers=admin).status_code, 202)
+
+    def test_ready_discovery_excel_export_is_owner_only(self):
+        matches = [DiscoveredProfile("Todd", "Acme", "Recruiter", URL)]
+        app = create_app(self.directory, password="", access=self.access, admins=(ADMIN,),
+                         execute=AsyncMock(), discover=AsyncMock(return_value=matches))
+        with TestClient(app) as client:
+            ready = client.post("/api/discover", headers=self.headers(),
+                                json={"company": "Acme", "roles": ["Recruiter"]})
+            self.assertEqual(ready.status_code, 201)
+            route = f"/api/runs/{ready.json()['id']}/results.xlsx"
+            self.assertEqual(client.get(route, headers=self.headers(TODD)).status_code, 200)
+            self.assertEqual(client.get(route, headers=self.headers(AMBER)).status_code, 404)
+            self.assertEqual(client.get(route, headers=self.headers(ADMIN)).status_code, 404)
+            self.assertEqual(client.get(route).status_code, 401)
 
     def test_global_queue_is_fifo_and_owners_can_cancel(self):
         executions = []
