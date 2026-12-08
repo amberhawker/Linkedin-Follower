@@ -12,7 +12,7 @@ from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices, s
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Find profiles and process connections or follows on LinkedIn and Instagram.")
+    parser = argparse.ArgumentParser(description="Find profiles and process connection or follow actions on supported platforms.")
     parser.add_argument("--platform", choices=platform_choices(), help="search platform (default: FOLLOWER_PLATFORM or linkedin)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--input", type=Path)

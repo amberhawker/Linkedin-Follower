@@ -64,9 +64,10 @@ class BrowserSession:
         self.show_page = show_page
 
     async def _redirect_outcome(self, url: str) -> str | None:
-        current = self.platform.profile_url(await self.page.url())
-        if current == url:
+        current_url = await self.page.url()
+        if self.platform.same_profile(url, current_url):
             return None
+        current = self.platform.profile_url(current_url)
         if current is not None:
             logger.warning("Chrome redirected to a different profile; skipping the requested profile.")
             return "stale_profile"
