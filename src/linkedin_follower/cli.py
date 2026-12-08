@@ -19,7 +19,9 @@ def parse_args(argv=None):
     source.add_argument("--company", help="discover people at this company")
     parser.add_argument("--role", action="append", help="role keyword; repeat for more roles")
     parser.add_argument("--location")
-    parser.add_argument("--limit", type=int)
+    match_limit = parser.add_mutually_exclusive_group()
+    match_limit.add_argument("--limit", type=int)
+    match_limit.add_argument("--find-all", action="store_true", help="search more pages without a people limit")
     parser.add_argument("--dry-run", action="store_true", help="list and export discovery matches without opening Chrome")
     parser.add_argument("--organization-column", default="Organization")
     parser.add_argument("--skip-columns", nargs="*", default=["Phone"], metavar="COLUMN")
@@ -45,13 +47,14 @@ def parse_args(argv=None):
             parser.error(f"unsupported FOLLOWER_PLATFORM {args.platform!r}; choose from {', '.join(platform_choices())}")
     args.company_search = None
     if args.company is not None:
+        limit = None if args.find_all else DEFAULT_LIMIT if args.limit is None else args.limit
         try:
             args.company_search = CompanySearch(args.company, tuple(args.role or ()), args.location or "",
-                                                DEFAULT_LIMIT if args.limit is None else args.limit, args.platform)
+                                                limit, args.platform)
         except ValueError as exc:
             parser.error(str(exc))
-    elif args.role is not None or args.location is not None or args.limit is not None or args.dry_run:
-        parser.error("--role, --location, --limit and --dry-run require --company.")
+    elif args.role is not None or args.location is not None or args.limit is not None or args.find_all or args.dry_run:
+        parser.error("--role, --location, --limit, --find-all and --dry-run require --company.")
     args.input = args.input or Path("data/unenriched.xlsx")
     return args
 

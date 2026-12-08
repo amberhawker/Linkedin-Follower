@@ -14,6 +14,7 @@ from linkedin_follower.run_debug import debug, progress_log
 
 logger = logging.getLogger(__name__)
 DEFAULT_ENGINES = ("yahoo", "brave", "duckduckgo")
+MAX_SCRAPED_PAGES = 50
 
 
 class SearchScraper:
@@ -71,12 +72,12 @@ class SearchScraper:
             debug("Brave API · query %r · offset %d · %d results · %s · %.2fs",
                   query, offset, result_count, status, time.monotonic() - started)
 
-    def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool]):
+    def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool], *, single_page=False):
         if max_results <= 0:
             return []
         count = min(max_results, 20)
         results = {}
-        for offset in range(10):
+        for offset in range(1 if single_page else 10):
             if stop_check():
                 break
             try:
@@ -93,6 +94,22 @@ class SearchScraper:
             if len(results) >= max_results or more is False or (more is not True and len(rows) < count):
                 break
         return list(results.values())[:max_results]
+
+    def _scraped_pages(self, query, backend, stop_check):
+        seen = set()
+        for page in range(1, MAX_SCRAPED_PAGES + 1):
+            if stop_check():
+                return
+            results = self.engine.text(query, max_results=None, page=page, backend=backend)
+            fresh = []
+            for result in results:
+                key = (result.get("href"), result.get("title"))
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append(result)
+            if not fresh:
+                return
+            yield fresh
 
     @staticmethod
     def _wait(seconds: float, stop_check: Callable[[], bool]) -> bool:
@@ -112,13 +129,17 @@ class SearchScraper:
 
     def iter_profile_batches(
         self, query: str, stop_check: Callable[[], bool] | None = None, *, platform: Platform = LINKEDIN,
-        max_results: int = 5,
+        max_results: int | None = 5, brave_pages: dict | None = None,
     ):
         stop_check = stop_check or (lambda: False)
 
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
         backends = tuple(self._backends())
+        if max_results is None and brave_pages is None:
+            brave_pages = {}
+        if brave_pages is not None:
+            backends = tuple(name for backend in backends for item in backend.split(",") if (name := item.strip()))
         glued_title = re.compile(rf"\|\s*{re.escape(platform.name)}(?:\w|[^\x00-\x7f\s…])", re.IGNORECASE)
         for attempt, backend in enumerate(backends):
             if stop_check():
@@ -128,22 +149,39 @@ class SearchScraper:
             progress_log("Searching %s…", provider)
             started = time.monotonic()
             try:
-                if use_brave_api:
-                    results = self._brave_api_results(query, max_results, stop_check)
+                one_brave_page = brave_pages is not None and backend == "brave"
+                if one_brave_page:
+                    if query not in brave_pages:
+                        brave_pages[query] = []
+                        brave_pages[query] = (
+                            self._brave_api_results(query, 20, stop_check, single_page=True) if use_brave_api
+                            else self.engine.text(query, max_results=20, backend=backend)
+                        )
+                    results = brave_pages[query]
+                    pages = (results if max_results is None else results[:max_results],)
+                elif use_brave_api:
+                    pages = (self._brave_api_results(query, max_results, stop_check),)
+                elif max_results is None:
+                    pages = self._scraped_pages(query, backend, stop_check)
                 else:
-                    results = self.engine.text(query, max_results=max_results, backend=backend)
-                profiles = []
-                for result in results:
-                    href = result.get("href") or ""
-                    if not use_brave_api and glued_title.search(result.get("title") or ""):
-                        debug("Search · %s · dropped combined result title · %s", provider, href)
-                        continue
-                    if platform.profile_url(href):
-                        profiles.append(result)
-                debug("Search · %s · %d profiles · %.2fs", provider, len(profiles), time.monotonic() - started)
-                if profiles:
-                    self.last_provider = provider
-                    yield profiles
+                    pages = (self.engine.text(query, max_results=max_results, backend=backend),)
+                for page in pages:
+                    if stop_check():
+                        return
+                    profiles = []
+                    for result in page:
+                        href = result.get("href") or ""
+                        if not use_brave_api and glued_title.search(result.get("title") or ""):
+                            debug("Search · %s · dropped combined result title · %s", provider, href)
+                            continue
+                        if platform.profile_url(href):
+                            profiles.append(result)
+                    debug("Search · %s · %d profiles · %.2fs", provider, len(profiles), time.monotonic() - started)
+                    if profiles:
+                        self.last_provider = provider
+                        yield profiles
+                if one_brave_page and results:
+                    return
             except DDGSException as exc:
                 debug("Search · %s · %s · %.2fs", provider, type(exc).__name__, time.monotonic() - started)
                 if type(exc) is DDGSException and exc.args == ("No results found.",):

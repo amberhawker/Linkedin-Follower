@@ -31,11 +31,11 @@ class TestDashboard(TestCase):
             };
             const fields = names => Object.fromEntries(names.split(' ').map(name => [name, {value: ''}]));
             const setup = get('setup').elements = fields('platform organization_column skip_columns stop_column');
-            const company = get('company-search').elements = fields('platform company roles location limit');
+            const company = get('company-search').elements = fields('platform company roles location limit find_all');
             setup.platform.value = 'instagram';
             get('source').value = 'workbook';
             const options = {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
-                stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter']}};
+                stop_column: 'Data Confidence', company_search: {company: 'Acme', roles: ['Recruiter'], limit: null}};
             const item = {id: 'acme', state: 'cancelled', options, people: 2, completed: 3, stopped_platforms: []};
             const ready = {...item, id: 'acme-ready', state: 'ready', completed: 0};
             const single = {...item, id: 'acme-linkedin', completed: 1, options: {...options, platform: 'linkedin'}};
@@ -51,6 +51,8 @@ class TestDashboard(TestCase):
                 assert.equal(get('source').value, 'company');
                 assert.equal(company.company.value, 'Acme');
                 assert.equal(company.platform.value, 'all');
+                assert.equal(company.find_all.checked, true);
+                assert.equal(company.limit.disabled, true);
                 for (const platform of ['linkedin', 'instagram']) {
                     for (const name of ['Amber', 'Todd']) {
                         const profile = {platform, name, organization: 'Acme', role: 'Recruiter',
@@ -98,7 +100,7 @@ class TestDashboard(TestCase):
             get('setup').elements = Object.fromEntries(
                 ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
             get('company-search').elements = Object.fromEntries(
-                ['company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+                ['company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {value: ''}]));
             const previous = {id: 'previous', state: 'running', people: 1, completed: 0, stopped_platforms: [],
                 options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence'}};
@@ -107,6 +109,7 @@ class TestDashboard(TestCase):
             let discoveryResponse;
             let searchPlatform = 'linkedin';
             const submittedPlatforms = [];
+            const submittedLimits = [];
             const context = vm.createContext({
                 document: {getElementById: get}, Option: class {}, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
@@ -119,7 +122,10 @@ class TestDashboard(TestCase):
                 },
                 fetch: async (path, request) => {
                     sends.push(path);
-                    if (path === '/api/discovery-jobs') submittedPlatforms.push(JSON.parse(request.body).platform);
+                    if (path === '/api/discovery-jobs') {
+                        submittedPlatforms.push(JSON.parse(request.body).platform);
+                        submittedLimits.push(JSON.parse(request.body).limit);
+                    }
                     return {ok: true, json: async () => path === '/api/runs'
                         ? {active: previous.state === 'running' ? previous.id : null, runs: [previous]}
                         : discoveryResponse};
@@ -154,10 +160,15 @@ class TestDashboard(TestCase):
                     assert.equal(connections.length, 1);
                 }
                 searchPlatform = 'all';
+                const form = get('company-search');
+                form.elements.find_all.checked = true;
+                form.input();
+                assert.equal(form.elements.limit.disabled, true);
                 discoveryResponse = {id: 'job', state: 'empty', searched: 2, profiles: [], platform: 'all'};
                 submit();
                 await tick();
                 assert.equal(submittedPlatforms.at(-1), 'all');
+                assert.deepEqual(submittedLimits, [2, 2, 2, null]);
                 assert.equal(get('notice').textContent, 'No matching profiles found.');
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
@@ -247,7 +258,7 @@ class TestDashboard(TestCase):
             get('setup').elements = Object.fromEntries(
                 ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
             get('company-search').elements = Object.fromEntries(
-                ['platform', 'company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
             const previous = {id: 'previous', state: 'finished', people: 1, completed: 1, stopped_platforms: [],
                 options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence'}};
@@ -321,7 +332,7 @@ class TestDashboard(TestCase):
             get('setup').elements = Object.fromEntries(
                 ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
             get('company-search').elements = Object.fromEntries(
-                ['platform', 'company', 'roles', 'location', 'limit'].map(key => [key, {}]));
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
             const previous = {id: 'previous', state: 'finished', people: 1, completed: 1, stopped_platforms: [],
                 options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence'}};
@@ -386,6 +397,7 @@ class TestDashboard(TestCase):
             };
             const other = {id: 'other', owner: 'other@example.test', owned: false, state: 'running',
                 people: 1, completed: 0, stopped_platforms: [], options: {platform: 'linkedin'}};
+            get('company-search').elements = {limit: {}, find_all: {}};
             const requests = [];
             const context = vm.createContext({
                 document: {getElementById: get}, Option: class {}, setInterval() {},

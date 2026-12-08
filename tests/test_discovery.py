@@ -21,6 +21,64 @@ AMBER = "https://www.linkedin.com/in/amber/"
 
 
 class TestDiscovery(TestCase):
+    def test_find_all_searches_beyond_fifty_people_and_exhausts_every_role(self):
+        search = SearchScraper(["yahoo"])
+        search._wait = Mock(return_value=False)
+        first_page = [{"href": f"https://www.linkedin.com/in/person-{index}/"} for index in range(50)]
+        second_page = [{"href": TODD}]
+        search.engine.text = Mock(side_effect=[first_page, second_page, second_page, [{"href": AMBER}], []])
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Match", "Recruiter")
+        options = parse_args(["--company", "Acme", "--role", "Recruiter", "--role", "Sourcer", "--find-all"])
+
+        self.assertIsNone(options.company_search.limit)
+        matches = discover_profiles(search, hatz, options.company_search)
+        self.assertEqual(len(matches), 52)
+        self.assertEqual([match.url for match in matches[-2:]], [TODD, AMBER])
+        self.assertEqual([call.kwargs["page"] for call in search.engine.text.call_args_list], [1, 2, 3, 1, 2])
+        self.assertIn('"Sourcer"', search.engine.text.call_args.args[0])
+
+    def test_find_all_brave_requests_one_page_per_query_and_stops_after_success(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["yahoo", "brave", "duckduckgo", "brave"])
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[])
+        payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
+        cache = {}
+        with patch("linkedin_follower.search_scraper.requests.get",
+                   return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
+            for _ in range(2):
+                batches = list(search.iter_profile_batches("Acme", max_results=None, brave_pages=cache))
+                self.assertEqual([[row["href"] for row in batch] for batch in batches], [[TODD]])
+        request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs["params"]["offset"], 0)
+        self.assertEqual(request.call_args.kwargs["params"]["count"], 20)
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list], ["yahoo", "yahoo"])
+
+    def test_find_all_cancels_before_fetching_another_page(self):
+        search = SearchScraper(["yahoo"])
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": TODD}])
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Todd", "Recruiter")
+        checked = []
+        discover_profiles(search, hatz, CompanySearch("Acme", ("Recruiter",), limit=None),
+                          stop_check=lambda: bool(checked), progress=lambda searched, *_: checked.append(searched))
+        self.assertEqual(checked, [1])
+        search.engine.text.assert_called_once()
+
+    def test_find_all_falls_through_when_brave_is_rate_limited(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper(["brave", "duckduckgo", "brave"])
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(side_effect=[[{"href": TODD}], []])
+        with patch("linkedin_follower.search_scraper.requests.get", return_value=Mock(status_code=429)) as request, \
+             self.assertLogs("linkedin_follower.search_scraper", "WARNING"):
+            self.assertEqual(list(search.iter_profile_batches("Acme", max_results=None)), [[{"href": TODD}]])
+        request.assert_called_once()
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["duckduckgo", "duckduckgo"])
+
     def test_brave_api_runs_after_yahoo_when_yahoo_has_no_profiles(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper()
