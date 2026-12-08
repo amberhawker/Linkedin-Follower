@@ -345,6 +345,8 @@ class TestDiscovery(TestCase):
             (f"Analysis: Todd works at Acme.\n```\n{TODD}\n```", TODD),
             ("The match is https://www.linkedin.com/in/someone-else/", None),
             (f"The two possible profiles are {TODD} and {AMBER}.", None),
+            (f"Analysis: {TODD} looks promising.\nSelected URL: <URL>", None),
+            (f"Analysis: compared {AMBER} to {TODD}.\nSelected URL: {TODD}", TODD),
             (f"I can't verify {TODD}.", None),
             (f"{TODD} does not match.\nnone", None),
             ("none", None),

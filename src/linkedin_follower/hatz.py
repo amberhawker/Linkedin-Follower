@@ -294,7 +294,7 @@ class HatzAdapter:
             return None
         candidates = {platform.profile_url(result.get("href") or "") for result in search_results}
         urls = set()
-        for url in url_pattern.findall(answer):
+        for url in url_pattern.findall(lines[-1]):
             normalized = platform.profile_url(url)
             if normalized not in candidates:
                 normalized = platform.profile_url(url.rstrip(".,;!"))
