@@ -199,7 +199,7 @@ tbody tr:hover { background: #f0f2e6; }
     }
     button { transition: none; }
     button::after, button:active:not(:disabled):not(:focus-visible)::after { transform: none; }
-    #run-state::before { animation: none; }
+    #run-state[data-state]::before { animation: none; }
     #run-state::after { transform: translateY(-65%) rotate(45deg); transition-property: opacity; }
     #run-state[data-state="finished"]::after { transform: translateY(-65%) rotate(45deg); }
 }
