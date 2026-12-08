@@ -15,6 +15,8 @@ from linkedin_follower.run_debug import debug, progress_log
 logger = logging.getLogger(__name__)
 DEFAULT_ENGINES = ("yahoo", "brave", "duckduckgo")
 MAX_SCRAPED_PAGES = 50
+BRAVE_API_PAGE_SIZE = 20
+BRAVE_API_MAX_PAGES = 10
 
 
 class SearchScraper:
@@ -72,12 +74,12 @@ class SearchScraper:
             debug("Brave API · query %r · offset %d · %d results · %s · %.2fs",
                   query, offset, result_count, status, time.monotonic() - started)
 
-    def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool], *, single_page=False):
+    def _brave_api_results(self, query: str, max_results: int, stop_check: Callable[[], bool]):
         if max_results <= 0:
             return []
-        count = min(max_results, 20)
+        count = min(max_results, BRAVE_API_PAGE_SIZE)
         results = {}
-        for offset in range(1 if single_page else 10):
+        for offset in range(BRAVE_API_MAX_PAGES):
             if stop_check():
                 break
             try:
@@ -149,12 +151,13 @@ class SearchScraper:
             progress_log("Searching %s…", provider)
             started = time.monotonic()
             try:
-                one_brave_page = brave_pages is not None and backend == "brave"
-                if one_brave_page:
+                one_brave_pass = brave_pages is not None and backend == "brave"
+                if one_brave_pass:
                     if query not in brave_pages:
                         brave_pages[query] = []
                         brave_pages[query] = (
-                            self._brave_api_results(query, 20, stop_check, single_page=True) if use_brave_api
+                            self._brave_api_results(query, BRAVE_API_PAGE_SIZE * BRAVE_API_MAX_PAGES, stop_check)
+                            if use_brave_api
                             else self.engine.text(query, max_results=20, backend=backend)
                         )
                     results = brave_pages[query]
@@ -180,7 +183,7 @@ class SearchScraper:
                     if profiles:
                         self.last_provider = provider
                         yield profiles
-                if one_brave_page and results:
+                if one_brave_pass and results:
                     return
             except DDGSException as exc:
                 debug("Search · %s · %s · %.2fs", provider, type(exc).__name__, time.monotonic() - started)

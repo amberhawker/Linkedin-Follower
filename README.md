@@ -65,7 +65,7 @@ Location is optional. Hatz checks the public search snippets for evidence of a c
 
 In the dashboard I switch **Input** to **People search**, choose a search platform, enter comma-separated roles, and hit **Find people**. I review **Profiles** before I hit **Start run**. **Export Excel (.xlsx)** downloads the matches without starting outreach. The file opens on the Results sheet and can be uploaded as-is in Workbook mode to use the saved URLs directly. Workbook column settings are under **Workbook columns**.
 
-**Find all** (CLI: `--find-all` instead of `--limit`) removes the people limit. It checks public search pages until results repeat or run out (up to 50 pages per provider and query). Brave runs once per query (up to 20 results with the API); if it returns results, that query stops there. If Brave returns nothing or fails, the search tries the next configured provider. This finds available matches, not everyone at the company.
+**Find all** (CLI: `--find-all` instead of `--limit`) removes the people limit. It checks public search pages until results repeat or run out (up to 50 pages per provider and query). Brave gets one pass per query: with an API key, it can fetch up to 10 pages of 20 results; without a key, it uses one public Brave page. If the pass returns results, that query stops there. If Brave returns nothing or fails before returning results, the search tries the next configured provider. This finds available matches, not everyone at the company.
 
 ## Run it from another computer
 

@@ -38,22 +38,29 @@ class TestDiscovery(TestCase):
         self.assertEqual([call.kwargs["page"] for call in search.engine.text.call_args_list], [1, 2, 3, 1, 2])
         self.assertIn('"Sourcer"', search.engine.text.call_args.args[0])
 
-    def test_find_all_brave_requests_one_page_per_query_and_stops_after_success(self):
+    def test_find_all_brave_pages_once_per_query_and_stops_after_success(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(["yahoo", "brave", "duckduckgo", "brave"])
         search._wait = Mock(return_value=False)
         search.engine.text = Mock(return_value=[])
-        payload = {"query": {"more_results_available": True}, "web": {"results": [{"url": TODD}]}}
-        cache = {}
-        with patch("linkedin_follower.search_scraper.requests.get",
-                   return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
-            for _ in range(2):
-                batches = list(search.iter_profile_batches("Acme", max_results=None, brave_pages=cache))
-                self.assertEqual([[row["href"] for row in batch] for batch in batches], [[TODD]])
-        request.assert_called_once()
-        self.assertEqual(request.call_args.kwargs["params"]["offset"], 0)
-        self.assertEqual(request.call_args.kwargs["params"]["count"], 20)
-        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list], ["yahoo", "yahoo"])
+        for page_count in (2, 10):
+            with self.subTest(page_count=page_count):
+                search.engine.text.reset_mock()
+                urls = [[f"https://www.linkedin.com/in/person-{page * 20 + index}/" for index in range(20)]
+                        for page in range(page_count)]
+                responses = [Mock(status_code=200, json=Mock(return_value={
+                    "query": {"more_results_available": page_count == 10 or page < page_count - 1},
+                    "web": {"results": [{"url": url} for url in page_urls]},
+                })) for page, page_urls in enumerate(urls)]
+                cache = {}
+                with patch("linkedin_follower.search_scraper.requests.get", side_effect=responses) as request:
+                    for _ in range(2):
+                        batch, = search.iter_profile_batches("Acme", max_results=None, brave_pages=cache)
+                        self.assertEqual([row["href"] for row in batch], [url for page_urls in urls for url in page_urls])
+                self.assertEqual([(call.kwargs["params"]["count"], call.kwargs["params"]["offset"])
+                                  for call in request.call_args_list], [(20, offset) for offset in range(page_count)])
+                self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                                 ["yahoo", "yahoo"])
 
     def test_find_all_cancels_before_fetching_another_page(self):
         search = SearchScraper(["yahoo"])
