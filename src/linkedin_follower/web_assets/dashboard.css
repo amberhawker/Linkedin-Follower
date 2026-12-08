@@ -88,9 +88,22 @@ input:disabled, select:disabled { background: var(--subtle); color: var(--muted)
 details { font-size: 13px; }
 summary { width: fit-content; padding-block: 4px; color: var(--muted); cursor: pointer; }
 .column-fields { padding-top: 14px; }
-button { background: transparent; color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color var(--press-duration) ease, border-color var(--press-duration) ease, transform var(--press-duration) var(--ease-out); }
-button:active:not(:disabled):not(:focus-visible) { background: var(--line); transform: scale(.97); }
+button { position: relative; background: transparent; color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color var(--press-duration) ease, border-color var(--press-duration) ease; }
+/* Animate the press surface, not the native button's hit target. */
+button::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: currentColor;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(.97);
+    transition: opacity var(--press-duration) var(--ease-out), transform var(--press-duration) var(--ease-out);
+}
+button:active:not(:disabled):not(:focus-visible) { background: var(--line); }
+button:active:not(:disabled):not(:focus-visible)::after { opacity: .12; transform: scale(1); }
 button:focus-visible { transition: none; }
+button:focus-visible::after { transition: none; }
 button.primary { background: var(--ink); border-color: var(--ink); color: var(--surface); }
 button.primary:active:not(:disabled) { background: #414b40; }
 #start.primary:not(:disabled) { background: var(--accent); color: var(--ink); }
@@ -185,7 +198,7 @@ tbody tr:hover { background: #f0f2e6; }
         animation-delay: 0ms;
     }
     button { transition: none; }
-    button:active:not(:disabled):not(:focus-visible) { transform: none; }
+    button::after, button:active:not(:disabled):not(:focus-visible)::after { transform: none; }
     #run-state::before { animation: none; }
     #run-state::after { transform: translateY(-65%) rotate(45deg); transition-property: opacity; }
     #run-state[data-state="finished"]::after { transform: translateY(-65%) rotate(45deg); }
