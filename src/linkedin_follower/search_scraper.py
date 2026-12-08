@@ -1,6 +1,7 @@
 import logging
 import os
 import random
+import re
 import time
 from collections.abc import Callable, Sequence
 
@@ -25,16 +26,20 @@ class SearchScraper:
         self.brave_api_key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
 
     def _backends(self):
-        for backend in self.engines:
-            group = [name for item in backend.split(",") if (name := item.strip())]
-            if self.brave_api_key and "brave" in group:
+        if not self.brave_api_key:
+            yield from self.engines
+            return
+        groups = [[name for item in backend.split(",") if (name := item.strip())] for backend in self.engines]
+        if any("brave" in group for group in groups):
+            yield "brave"
+        for backend, group in zip(self.engines, groups):
+            if "brave" in group:
                 public = []
                 for name in group:
                     if name == "brave":
                         if public:
                             yield ",".join(public)
                             public = []
-                        yield name
                     else:
                         public.append(name)
                 if public:
@@ -118,18 +123,27 @@ class SearchScraper:
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
         backends = tuple(self._backends())
+        title_suffix = re.compile(rf"\|\s*{re.escape(platform.name)}", re.IGNORECASE)
         for attempt, backend in enumerate(backends):
             if stop_check():
                 return
-            provider = "Brave API" if backend == "brave" and self.brave_api_key else backend
+            use_brave_api = backend == "brave" and bool(self.brave_api_key)
+            provider = "Brave API" if use_brave_api else backend
             progress_log("Searching %s…", provider)
             started = time.monotonic()
             try:
-                if backend == "brave" and self.brave_api_key:
+                if use_brave_api:
                     results = self._brave_api_results(query, max_results, stop_check)
                 else:
                     results = self.engine.text(query, max_results=max_results, backend=backend)
-                profiles = [result for result in results if platform.profile_url(result.get("href") or "")]
+                profiles = []
+                for result in results:
+                    href = result.get("href") or ""
+                    if not use_brave_api and len(title_suffix.findall(result.get("title") or "")) > 1:
+                        debug("Search · %s · dropped combined result title · %s", provider, href)
+                        continue
+                    if platform.profile_url(href):
+                        profiles.append(result)
                 debug("Search · %s · %d profiles · %.2fs", provider, len(profiles), time.monotonic() - started)
                 if profiles:
                     self.last_provider = provider
@@ -138,7 +152,7 @@ class SearchScraper:
                 debug("Search · %s · %s · %.2fs", provider, type(exc).__name__, time.monotonic() - started)
                 if type(exc) is DDGSException and exc.args == ("No results found.",):
                     continue
-                if backend == "brave" and self.brave_api_key:
+                if use_brave_api:
                     logger.warning("%s", exc)
                 else:
                     logger.warning("Search failed on %s (%s).", backend, type(exc).__name__)

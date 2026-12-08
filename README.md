@@ -33,7 +33,7 @@ python run.py --input outreach.xlsx --organization-column Company --skip-columns
 
 LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only picks where to **search**. Use `--platform all` to search every registered platform. URLs supplied in the workbook or already cached still open on their own platform. By default the app uses the `Organization` column, skips `Phone`, and stops reading columns at `Data Confidence`. Use `--stop-column=` to read all columns; that form also works in Windows PowerShell 5.1.
 
-If the public search engines are throttled, I can set `BRAVE_SEARCH_API_KEY` in `.env` to use the [Brave Web Search API](https://api-dashboard.search.brave.com/) for the Brave search step. Without a key, Follower uses the same public search engines as before.
+If I set `BRAVE_SEARCH_API_KEY` in `.env`, Follower tries the [Brave Web Search API](https://api-dashboard.search.brave.com/) first when Brave is among the selected engines, then falls back to the other engines in their original order. Without a key, the default order is Yahoo, public Brave, then DuckDuckGo.
 
 ## Login and saved progress
 

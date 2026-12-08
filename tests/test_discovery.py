@@ -21,7 +21,7 @@ AMBER = "https://www.linkedin.com/in/amber/"
 
 
 class TestDiscovery(TestCase):
-    def test_brave_api_replaces_throttled_public_backend_when_key_is_configured(self):
+    def test_brave_api_runs_before_public_backends_when_key_is_configured(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper()
         search._wait = Mock(return_value=False)
@@ -34,7 +34,7 @@ class TestDiscovery(TestCase):
                    return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
             self.assertEqual(search.search_profile("linkedin Todd Acme"),
                              [{"href": TODD, "title": "Todd", "body": "Todd at Acme"}])
-        search.engine.text.assert_called_once_with("linkedin Todd Acme", max_results=5, backend="yahoo")
+        search.engine.text.assert_not_called()
         request.assert_called_once_with(
             "https://api.search.brave.com/res/v1/web/search",
             params={"q": "linkedin Todd Acme", "count": 5, "offset": 0, "result_filter": "web"},
@@ -72,19 +72,43 @@ class TestDiscovery(TestCase):
         self.assertEqual([(call.kwargs["params"]["count"], call.kwargs["params"]["offset"])
                           for call in request.call_args_list], [(20, 0), (20, 1)])
 
+    def test_default_backend_order_with_and_without_brave_api_key(self):
+        for key, expected in (
+            ("test-token", ["Brave API", "yahoo", "duckduckgo"]),
+            ("", ["yahoo", "brave", "duckduckgo"]),
+        ):
+            with self.subTest(api=bool(key)), patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": key}):
+                search = SearchScraper()
+                search._wait = Mock(return_value=False)
+                attempts = []
+
+                def scraped(*args, backend, **kwargs):
+                    attempts.append(backend)
+                    return []
+
+                def api(*args):
+                    attempts.append("Brave API")
+                    return []
+
+                search.engine.text = Mock(side_effect=scraped)
+                search._brave_api_results = Mock(side_effect=api)
+                self.assertEqual(list(search.iter_profile_batches("Acme")), [])
+                self.assertEqual(attempts, expected)
+
     def test_brave_api_routes_explicit_brave_out_of_a_ddgs_group(self):
-        args = parse_args(["--engines", "brave,duckduckgo"])
+        args = parse_args(["--engines", "yahoo,brave,duckduckgo"])
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper(args.engines)
         search._wait = Mock(return_value=False)
-        search.engine.text = Mock(return_value=[{"href": AMBER}])
+        search.engine.text = Mock(side_effect=[[], [{"href": AMBER}]])
         payload = {"web": {"results": [{"url": TODD}]}}
         with patch("linkedin_follower.search_scraper.requests.get",
                    return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
             batches = list(search.iter_profile_batches("Acme"))
         self.assertEqual([[row["href"] for row in batch] for batch in batches], [[TODD], [AMBER]])
         request.assert_called_once()
-        search.engine.text.assert_called_once_with("Acme", max_results=5, backend="duckduckgo")
+        self.assertEqual([call.kwargs["backend"] for call in search.engine.text.call_args_list],
+                         ["yahoo", "duckduckgo"])
 
     def test_brave_api_does_not_send_empty_group_entries_to_ddgs(self):
         args = parse_args(["--engines", "brave,"])
@@ -192,6 +216,33 @@ class TestDiscovery(TestCase):
         self.assertEqual([call.args[1] for call in engines.call_args_list], ["brave", "duckduckgo", "google"])
         self.assertEqual([call.args[0] for call in search._wait.call_args_list[1:]], [20])
         hatz.verify_company_profile.assert_not_called()
+
+    def test_company_discovery_skips_yahoo_title_with_multiple_profile_results(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
+            search = SearchScraper(["yahoo", "duckduckgo"])
+        search._wait = Mock(return_value=False)
+        glued = {
+            "href": "https://www.linkedin.com/in/apenwarr/",
+            "title": "Avery Pennarun - Tailscale | LinkedIn"
+                     "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"
+                     "Alex Grekaner – Senior Software Engineer at Tailscale | LinkedIn",
+        }
+        clean = {"href": "https://www.linkedin.com/in/robertocaputo/",
+                 "title": "Roberto Caputo - Software Engineer at Tailscale | LinkedIn"}
+        search.engine.text = Mock(side_effect=[[glued], [clean]])
+        hatz = Mock()
+        hatz.verify_company_profile.return_value = ("Roberto Caputo", "Software Engineer")
+        messages = []
+        token = sink.set(messages.append)
+        try:
+            matches = discover_profiles(search, hatz, CompanySearch("Tailscale", ("Software",), limit=1))
+        finally:
+            sink.reset(token)
+
+        self.assertEqual([match.url for match in matches], [clean["href"]])
+        hatz.verify_company_profile.assert_called_once_with(
+            clean, "Tailscale", "Software", "", platform=LINKEDIN)
+        self.assertIn(f"Search · yahoo · dropped combined result title · {glued['href']}", messages)
 
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
