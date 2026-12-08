@@ -123,7 +123,7 @@ class SearchScraper:
         if self._wait(random.uniform(1.5, 3.0), stop_check):
             return
         backends = tuple(self._backends())
-        title_suffix = re.compile(rf"\|\s*{re.escape(platform.name)}", re.IGNORECASE)
+        glued_title = re.compile(rf"\|\s*{re.escape(platform.name)}\w", re.IGNORECASE)
         for attempt, backend in enumerate(backends):
             if stop_check():
                 return
@@ -139,7 +139,7 @@ class SearchScraper:
                 profiles = []
                 for result in results:
                     href = result.get("href") or ""
-                    if not use_brave_api and len(title_suffix.findall(result.get("title") or "")) > 1:
+                    if not use_brave_api and glued_title.search(result.get("title") or ""):
                         debug("Search · %s · dropped combined result title · %s", provider, href)
                         continue
                     if platform.profile_url(href):

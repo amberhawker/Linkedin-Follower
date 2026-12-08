@@ -244,6 +244,18 @@ class TestDiscovery(TestCase):
             clean, "Tailscale", "Software", "", platform=LINKEDIN)
         self.assertIn(f"Search · yahoo · dropped combined result title · {glued['href']}", messages)
 
+    def test_scraped_titles_can_mention_the_platform_before_the_final_suffix(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": ""}):
+            search = SearchScraper(["yahoo"])
+        search._wait = Mock(return_value=False)
+        results = [
+            {"href": TODD, "title": "Jane Doe - Recruiter | LinkedIn Talent Solutions | LinkedIn"},
+            {"href": AMBER, "title": "Jane Doe | LinkedIn Ads Specialist | LinkedIn"},
+        ]
+        search.engine.text = Mock(return_value=results)
+
+        self.assertEqual(search.search_profile("Jane Doe"), results)
+
     def test_verifier_rejects_missing_or_malformed_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         hatz._profile_match = Mock(side_effect=['null', '{"name":"Todd"}', '{"name":"Amber","role":"Recruiter"}'])
