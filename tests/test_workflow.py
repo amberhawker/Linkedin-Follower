@@ -774,16 +774,16 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         page = AsyncMock()
         page.url.return_value = FACEBOOK_TODD
         session = BrowserSession(AsyncMock(), page, FACEBOOK)
-        self.assertIsNone(await session._redirect_outcome(FACEBOOK_NUMERIC_TODD, initial=True))
-        self.assertIsNone(await session._redirect_outcome(FACEBOOK_TODD))
-        self.assertEqual(await session._redirect_outcome(FACEBOOK_NUMERIC_TODD), "stale_profile")
+        self.assertEqual(await session._check_redirect(FACEBOOK_NUMERIC_TODD, initial=True), (None, FACEBOOK_TODD))
+        self.assertEqual(await session._check_redirect(FACEBOOK_TODD), (None, FACEBOOK_TODD))
+        self.assertEqual(await session._check_redirect(FACEBOOK_NUMERIC_TODD), ("stale_profile", FACEBOOK_TODD))
         page.url.return_value = "https://www.facebook.com/other/"
-        self.assertEqual(await session._redirect_outcome(FACEBOOK_TODD), "stale_profile")
+        self.assertEqual(await session._check_redirect(FACEBOOK_TODD), ("stale_profile", "https://www.facebook.com/other/"))
 
     async def test_facebook_numeric_profile_locks_to_the_initial_redirect_target(self):
         page, stagehand = AsyncMock(), AsyncMock()
         other = "https://www.facebook.com/other/"
-        page.url.side_effect = [FACEBOOK_TODD, FACEBOOK_TODD, other]
+        page.url.side_effect = [FACEBOOK_TODD, other]
         stagehand.extract.side_effect = [
             Mock(data=RelationshipStatus(state="not_connected")),
             Mock(data=RelationshipStatus(state="friends")),
@@ -821,7 +821,7 @@ class TestWorkflow(IsolatedAsyncioTestCase):
 
     async def test_redirect_to_different_profile_clears_cache_and_continues(self):
         page = AsyncMock()
-        page.url.side_effect = [AMBER, AMBER, AMBER]
+        page.url.side_effect = [AMBER, AMBER]
         stagehand = AsyncMock()
         stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
         browser = BrowserSession(stagehand, page)
