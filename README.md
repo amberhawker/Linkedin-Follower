@@ -65,6 +65,8 @@ Location is optional. Hatz checks the public search snippets for evidence of a c
 
 In the dashboard I switch **Input** to **People search**, choose a search platform, enter comma-separated roles, and hit **Find people**. I review **Profiles** before I hit **Start run**. **Export Excel (.xlsx)** downloads the matches without starting outreach. The file opens on the Results sheet and can be uploaded as-is in Workbook mode to use the saved URLs directly. Workbook column settings are under **Workbook columns**.
 
+**Find all** (CLI: `--find-all` instead of `--limit`) removes the people limit. For each company/role query, it checks public search pages until results repeat or run out (up to 50 pages per provider). Brave gets one pass per role query: with an API key, it can fetch up to 10 pages of 20 results; without a key, it uses one public Brave page. If the pass returns results, that query stops there. If Brave returns nothing or fails before returning results, the search tries the next configured provider. Looking up a matched person on other platforms still uses the normal smaller search. This finds available matches, not everyone at the company.
+
 ## Run it from another computer
 
 I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.

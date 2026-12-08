@@ -72,7 +72,7 @@ class DiscoveryRequest(BaseModel):
     company: str = Field(max_length=150)
     roles: list[str] = Field(max_length=10)
     location: str = Field(default="", max_length=150)
-    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    limit: int | None = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     platform: str = LINKEDIN.key
 
 
@@ -126,6 +126,7 @@ def dashboard(default_platform):
         <label>Company <input name="company" maxlength="150" required></label>
         <label>Roles (comma-separated) <input name="roles" maxlength="1500" required></label>
         <label>Location (optional) <input name="location" maxlength="150"></label>
+        <label class="find-all"><input name="find_all" type="checkbox"> Find all</label>
         <label>Maximum people <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
         </form>
         <div class="actions prepare-actions"><button class="primary" id="validate" form="setup">Validate workbook</button>

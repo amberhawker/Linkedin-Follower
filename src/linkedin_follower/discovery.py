@@ -16,7 +16,7 @@ class CompanySearch:
     company: str
     roles: tuple[str, ...]
     location: str = ""
-    limit: int = DEFAULT_LIMIT
+    limit: int | None = DEFAULT_LIMIT
     platform: str = LINKEDIN.key
 
     def __post_init__(self):
@@ -27,7 +27,7 @@ class CompanySearch:
             raise ValueError("Enter a company and at least one role.")
         if len(roles) > 10 or any(len(term) > 150 for term in (company, *roles, location)):
             raise ValueError("Use up to 10 roles and 150 characters per search field.")
-        if not 1 <= self.limit <= MAX_LIMIT:
+        if self.limit is not None and not 1 <= self.limit <= MAX_LIMIT:
             raise ValueError(f"Limit must be between 1 and {MAX_LIMIT}.")
         if self.platform not in platform_choices():
             raise ValueError("Choose a supported search platform.")
@@ -76,14 +76,17 @@ def find_person_profile(search, hatz, platform, name, organization, stopped):
     return None
 
 
-def company_candidates(search, options, role, stopped, stop_check):
+def company_candidates(search, options, role, stopped, stop_check, brave_pages):
     terms = (options.company, role, options.location)
     keywords = " ".join('"' + term.replace('"', ' ') + '"' for term in terms if term)
 
     def candidates(platform):
         kwargs = {"stop_check": stop_check} if stop_check is not None else {}
+        if brave_pages is not None:
+            kwargs["brave_pages"] = brave_pages
         batches = search.iter_profile_batches(f"site:{platform.discovery_site} {keywords}",
-                                              platform=platform, max_results=MAX_LIMIT, **kwargs)
+                                              platform=platform, max_results=None if options.limit is None else MAX_LIMIT,
+                                              **kwargs)
         for batch in batches:
             progress_log("Hatz · checking up to %d candidate%s", len(batch), "" if len(batch) == 1 else "s")
             yield from batch
@@ -122,6 +125,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     people = {}
     platforms = search_platforms(options.platform)
     stopped = stop_check or (lambda: False)
+    brave_pages = {} if options.limit is None else None
 
     def verify(platform, candidate, role, url):
         nonlocal searched, rejected
@@ -144,7 +148,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     for role in options.roles:
         if stopped():
             break
-        for platform, candidate in company_candidates(search, options, role, stopped, stop_check):
+        for platform, candidate in company_candidates(search, options, role, stopped, stop_check, brave_pages):
             if stopped():
                 return list(matches.values())
             url = platform.profile_url(candidate.get("href") or "")
@@ -182,7 +186,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                             profile = matches[key]
                     if progress is not None:
                         progress(searched, list(matches.values()), rejected)
-            if len(people) >= options.limit:
+            if options.limit is not None and len(people) >= options.limit:
                 break
         else:
             continue

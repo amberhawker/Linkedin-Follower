@@ -428,6 +428,19 @@ class TestWeb(TestCase):
         self.assertIn("Hatz", response.json()["detail"])
         self.assertEqual(self.client.get("/api/runs").json()["runs"], [])
 
+    def test_find_all_limit_is_optional_and_saved_with_the_run(self):
+        profile = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL)
+        discover = AsyncMock(return_value=[profile])
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
+            client.post("/login", data={"password": "test-only"})
+            self.assertIn('<input name="find_all" type="checkbox"> Find all', client.get("/").text)
+            fields = {"company": "Acme", "roles": ["Recruiter"]}
+            self.assertEqual(client.post("/api/discover", json={**fields, "limit": 0}).status_code, 422)
+            response = client.post("/api/discover", json={**fields, "limit": None})
+            self.assertEqual(response.status_code, 201)
+            self.assertIsNone(response.json()["options"]["company_search"]["limit"])
+            discover.assert_awaited_once_with(CompanySearch("Acme", ("Recruiter",), limit=None))
+
     def test_all_platform_choices_and_discovery_csv(self):
         profile = DiscoveredProfile("Todd", "Acme", "Recruiter", TODD_URL, "instagram")
         discover = AsyncMock(return_value=[profile])

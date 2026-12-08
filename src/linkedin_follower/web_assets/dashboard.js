@@ -93,7 +93,9 @@ function render() {
     byId('cancel-search').textContent = discovery?.cancelling ? 'Cancelling…' : 'Cancel search';
     source.disabled = history.disabled = finding;
     for (const input of Object.values(companySearch.elements)) {
-        if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
+        if (input && typeof input === 'object' && 'value' in input) {
+            input.disabled = finding || (input === companySearch.elements.limit && companySearch.elements.find_all.checked);
+        }
     }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
@@ -414,7 +416,7 @@ companySearch.addEventListener('submit', event => {
         company: fields.get('company'),
         roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
         location: fields.get('location'),
-        limit: Number(fields.get('limit')),
+        limit: companySearch.elements.find_all.checked ? null : Number(fields.get('limit')),
         platform: fields.get('platform') || 'linkedin',
     };
     discoveryVerbose = false;
@@ -520,6 +522,7 @@ function restoreSettings(item) {
         companySearch.elements.company.value = company_search?.company ?? '';
         companySearch.elements.roles.value = company_search?.roles.join(', ') ?? '';
         companySearch.elements.location.value = company_search?.location ?? '';
+        companySearch.elements.find_all.checked = company_search?.limit === null;
         companySearch.elements.limit.value = company_search?.limit ?? companySearch.elements.limit.defaultValue;
         dirty = false;
     }
