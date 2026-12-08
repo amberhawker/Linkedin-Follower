@@ -26,20 +26,16 @@ class SearchScraper:
         self.brave_api_key = os.getenv("BRAVE_SEARCH_API_KEY", "").strip()
 
     def _backends(self):
-        if not self.brave_api_key:
-            yield from self.engines
-            return
-        groups = [[name for item in backend.split(",") if (name := item.strip())] for backend in self.engines]
-        if any("brave" in group for group in groups):
-            yield "brave"
-        for backend, group in zip(self.engines, groups):
-            if "brave" in group:
+        for backend in self.engines:
+            group = [name for item in backend.split(",") if (name := item.strip())]
+            if self.brave_api_key and "brave" in group:
                 public = []
                 for name in group:
                     if name == "brave":
                         if public:
                             yield ",".join(public)
                             public = []
+                        yield name
                     else:
                         public.append(name)
                 if public:

@@ -21,7 +21,7 @@ AMBER = "https://www.linkedin.com/in/amber/"
 
 
 class TestDiscovery(TestCase):
-    def test_brave_api_runs_before_public_backends_when_key_is_configured(self):
+    def test_brave_api_runs_after_yahoo_when_yahoo_has_no_profiles(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
             search = SearchScraper()
         search._wait = Mock(return_value=False)
@@ -34,12 +34,22 @@ class TestDiscovery(TestCase):
                    return_value=Mock(status_code=200, json=Mock(return_value=payload))) as request:
             self.assertEqual(search.search_profile("linkedin Todd Acme"),
                              [{"href": TODD, "title": "Todd", "body": "Todd at Acme"}])
-        search.engine.text.assert_not_called()
+        search.engine.text.assert_called_once_with("linkedin Todd Acme", max_results=5, backend="yahoo")
         request.assert_called_once_with(
             "https://api.search.brave.com/res/v1/web/search",
             params={"q": "linkedin Todd Acme", "count": 5, "offset": 0, "result_filter": "web"},
             headers={"X-Subscription-Token": "test-token"}, timeout=10, allow_redirects=False,
         )
+
+    def test_yahoo_profile_does_not_use_brave_api_quota(self):
+        with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
+            search = SearchScraper()
+        search._wait = Mock(return_value=False)
+        search.engine.text = Mock(return_value=[{"href": TODD}])
+        with patch("linkedin_follower.search_scraper.requests.get") as request:
+            self.assertEqual(search.search_profile("linkedin Todd Acme"), [{"href": TODD}])
+        request.assert_not_called()
+        self.assertEqual(search.last_provider, "yahoo")
 
     def test_brave_api_error_falls_through_and_no_key_keeps_public_brave(self):
         with patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "test-token"}):
@@ -74,7 +84,7 @@ class TestDiscovery(TestCase):
 
     def test_default_backend_order_with_and_without_brave_api_key(self):
         for key, expected in (
-            ("test-token", ["Brave API", "yahoo", "duckduckgo"]),
+            ("test-token", ["yahoo", "Brave API", "duckduckgo"]),
             ("", ["yahoo", "brave", "duckduckgo"]),
         ):
             with self.subTest(api=bool(key)), patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": key}):
