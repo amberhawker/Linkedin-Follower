@@ -286,12 +286,27 @@ class TestDashboard(TestCase):
                     log: [{id: 1, message: 'Searching Brave API…', verbose: false}]})`, context);
                 assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
                 assert.equal(get('run-state').textContent, 'Search cancelled');
+                get('company-search').input();
+                previous.state = 'ready';
 
                 get('source').value = 'workbook';
                 get('source').change();
                 await flush();
                 assert.equal(get('history').value, previous.id);
                 assert.deepEqual(logLines(), []);
+                assert.equal(Boolean(get('start').disabled), false);
+                get('setup').input();
+                assert.equal(get('start').disabled, true);
+
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.deepEqual(logLines().map(line => line.textContent), ['Searching Brave API…']);
+                get('source').value = 'workbook';
+                get('source').change();
+                await flush();
+                assert.equal(get('start').disabled, true);
+
                 connections.at(-1).onmessage({data: JSON.stringify({type: 'log', message: 'Run log line'})});
                 assert.deepEqual(logLines().map(line => line.textContent), ['Run log line']);
 
@@ -333,6 +348,7 @@ class TestDashboard(TestCase):
                 ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
             get('company-search').elements = Object.fromEntries(
                 ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            get('company-search').elements.discover = get('discover');
             const previous = {id: 'previous', state: 'finished', people: 1, completed: 1, stopped_platforms: [],
                 options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence'}};
