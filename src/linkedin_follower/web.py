@@ -499,13 +499,15 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             if discovery_search and event["type"] == "discovered":
                 profile = event["profile"]
                 identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
-                results[(identity, profile["url"])] = ("matched", profile["url"], profile["role"])
+                results[(identity, profile["url"])] = (
+                    "matched", profile["url"], profile["role"], profile.get("info", "")
+                )
             elif event["type"] == "status":
                 person = event["person"]
                 identity = (person["name"], person["organization"], event["platform"])
                 key = (identity, event["url"] if discovery_search else None)
-                role = results[key][2] if key in results else None
-                results[key] = (event["status"], event["url"], role)
+                role, info = results[key][2:4] if key in results else (None, "")
+                results[key] = (event["status"], event["url"], role, info)
         return results
 
     @app.get("/api/runs/{run_id}/results.csv")
@@ -515,7 +517,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for (person, _), (status, url, _) in run_results(current, run).items():
+        for (person, _), (status, url, _, _) in run_results(current, run).items():
             writer.writerow(csv_cell(value) for value in (*person, status, url))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})
@@ -531,11 +533,12 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         upload.title = EXPORT_INPUT_SHEET
         upload.append(EXPORT_INPUT_COLUMNS)
         results = workbook.create_sheet(EXPORT_RESULTS_SHEET)
-        results.append(("Name", "Organization", "Role", "Platform", "URL", "Status"))
+        account_search = bool(run["options"].get("account_search"))
+        results.append(("Name", "Organization", "Info" if account_search else "Role", "Platform", "URL", "Status"))
         workbook.active = results
-        for ((name, organization, platform), _), (status, url, role) in run_results(current, run).items():
+        for ((name, organization, platform), _), (status, url, role, info) in run_results(current, run).items():
             append_sheet_text(upload, (organization, url))
-            append_sheet_text(results, (name, organization, role, platform, url, status))
+            append_sheet_text(results, (name, organization, info if account_search else role, platform, url, status))
         output = io.BytesIO()
         workbook.save(output)
         return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

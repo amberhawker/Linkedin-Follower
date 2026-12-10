@@ -512,9 +512,9 @@ class TestWeb(TestCase):
 
     def test_account_search_job_saves_grouped_matches_and_starts_saved_run(self):
         matches = [
-            DiscoveredProfile("Todd", "Acme", "recruiter", "https://www.linkedin.com/in/todd/",
-                              "linkedin", "account:0"),
-            DiscoveredProfile("Todd", "Acme", "recruiter", TODD_URL, "instagram", "account:0"),
+            DiscoveredProfile("Todd", "Acme", "", "https://www.linkedin.com/in/todd/",
+                              "linkedin", "account:0", info="recruiter"),
+            DiscoveredProfile("Todd", "Acme", "", TODD_URL, "instagram", "account:0", info="recruiter"),
             DiscoveredProfile("Amber", "", "", "https://x.com/amber/", "twitter", "account:1"),
         ]
         discover_accounts = AsyncMock(return_value=matches)
@@ -560,7 +560,11 @@ class TestWeb(TestCase):
             self.assertEqual(run["options"]["platform"], "all")
             self.assertIsNone(run["options"]["company_search"])
             self.assertEqual(run["options"]["account_search"]["people"][0]["organization"], "Acme")
-            self.assertEqual(client.get(f"/api/runs/{run['id']}/results.xlsx").status_code, 200)
+            sheet = client.get(f"/api/runs/{run['id']}/results.xlsx")
+            self.assertEqual(sheet.status_code, 200)
+            rows = list(load_workbook(io.BytesIO(sheet.content)).active.values)
+            self.assertEqual(rows[0], ("Name", "Organization", "Info", "Platform", "URL", "Status"))
+            self.assertEqual(rows[1][:3], ("Todd", "Acme", "recruiter"))
 
             with client.websocket_connect(f"/ws/{run['id']}", headers=ORIGIN) as socket:
                 self.assertEqual(client.post(f"/api/runs/{run['id']}/start").status_code, 202)
