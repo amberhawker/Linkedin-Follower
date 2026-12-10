@@ -83,7 +83,7 @@ One run holds Chrome at a time, including while it waits for sign-in. Other star
 
 ## Docker
 
-On my Mac I start Docker Desktop, run `cp .env.example .env`, and set `WEB_PASSWORD` and `HATZ_API_KEY` in `.env`. Then I run `docker compose up --build` and open [localhost:8765](http://localhost:8765). When Chrome asks me to sign in, I use **Take control** in the live view, then **Recheck login**.
+On my Mac I start Docker Desktop, run `cp .env.example .env`, and set `WEB_PASSWORD` and `HATZ_API_KEY` in `.env`. Then I run `docker compose up --build` and open [localhost:8765](http://localhost:8765). When Chrome asks me to sign in, I use **Take control** in the live view; the run picks up the login automatically, or I can use **Recheck login** for an immediate check.
 
 I use Docker Compose 2.30.0 or newer and leave `WEB_PASSWORD` unquoted in `.env` so characters like `$` are passed through literally.
 

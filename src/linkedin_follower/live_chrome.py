@@ -10,6 +10,8 @@ from websockets.exceptions import ConnectionClosed
 from linkedin_follower.run_debug import debug
 from linkedin_follower.setup import LoginRequiredError
 
+LOGIN_CHECK_INTERVAL = 1
+
 
 class Screencast:
     def __init__(self, socket, frame):
@@ -107,11 +109,13 @@ class LiveChrome:
         try:
             async with asyncio.timeout(300):
                 while True:
-                    await self.recheck.wait()
                     self.recheck.clear()
                     if await platform.is_logged_in(page, context):
                         return
-                    self.publish({"type": "login_required", "platform": platform.key})
+                    try:
+                        await asyncio.wait_for(self.recheck.wait(), LOGIN_CHECK_INTERVAL)
+                    except TimeoutError:
+                        pass
         except TimeoutError as exc:
             raise LoginRequiredError(f"Timed out waiting for {platform.name} login.") from exc
         finally:
