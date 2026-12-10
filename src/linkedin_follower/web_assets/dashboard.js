@@ -135,7 +135,7 @@ function render() {
     const queued = run?.state === 'queued';
     byId('stop').hidden = finding;
     byId('stop').textContent = queued ? 'Cancel queue' : 'Stop';
-    byId('stop').disabled = pending || (!queued && (active === null || run?.id !== active || run.state !== 'running'));
+    byId('stop').disabled = pending || (!queued && (run?.active !== true || run.state !== 'running'));
     byId('export').hidden = !run || run.owned === false || run.state === 'ready' || queued;
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
     const sheet = byId('export-sheet');
