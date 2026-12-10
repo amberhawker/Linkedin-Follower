@@ -12,7 +12,7 @@ const verboseRuns = new Set();
 let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
 let otherRunIds = new Set();
-let frame = null, frameVersion = 0, pending = false, previewReady = false;
+let frame = null, frameVersion = 0, pending = false, previewReady = false, reconnecting = false;
 const dirtyInputs = {workbook: false, company: false};
 let discovery = null;
 let discoveryVerbose = false;
@@ -141,14 +141,15 @@ function render() {
     const sheet = byId('export-sheet');
     sheet.hidden = !run?.options.company_search || run.owned === false;
     if (!sheet.hidden) sheet.href = `/api/runs/${run.id}/results.xlsx`;
-    byId('mode').textContent = control ? 'Control active' : 'View only';
+    byId('mode').textContent = reconnecting ? 'Reconnecting…' : control ? 'Control active' : 'View only';
     byId('control').disabled = !login || !frame;
     byId('control').textContent = control ? 'Release control' : 'Take control';
     byId('control').setAttribute('aria-pressed', String(control));
     byId('recheck').disabled = !login;
     byId('login-status').hidden = !login;
     byId('login-status').textContent = login ? `${login} login required` : '';
-    byId('placeholder').textContent = finding ? 'Chrome opens after Start' :
+    byId('placeholder').textContent = reconnecting ? 'Connection lost. Reconnecting…' :
+        finding ? 'Chrome opens after Start' :
         run?.state === 'failed' ? 'Run failed. See Event log.' : 'Chrome opens when you start a run';
     byId('verbose').disabled = !showingDiscoveryLog() && (!run || run.owned === false);
     byId('verbose').setAttribute('aria-pressed',
@@ -243,6 +244,7 @@ function select(item) {
     previewReady = false;
     login = null;
     control = false;
+    reconnecting = false;
     clearFrame();
     profiles.clear();
     runProfileUrls.clear();
@@ -309,11 +311,26 @@ function select(item) {
         if (socket !== connection) return;
         login = null;
         control = false;
+        reconnecting = true;
         clearFrame();
         render();
-        setTimeout(async () => {
-            if (socket === connection) await action(async () => select(await listRuns(item.id)));
-        }, 1500);
+        let delay = 1500;
+        const retry = async () => {
+            if (socket !== connection) return;
+            try {
+                const selected = await listRuns(item.id);
+                if (socket !== connection) return;
+                if (selected) {
+                    select(selected);
+                    return;
+                }
+            } catch {
+            }
+            if (socket !== connection) return;
+            delay = Math.min(delay * 2, 5000);
+            setTimeout(retry, delay);
+        };
+        setTimeout(retry, delay);
     };
 }
 
