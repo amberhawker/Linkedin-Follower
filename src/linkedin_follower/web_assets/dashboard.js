@@ -403,6 +403,8 @@ function sourceChanged() {
             history.value = '';
             history.title = '';
             showDiscovery(discovery);
+        } else {
+            inputChanged(source.value);
         }
     });
 }
