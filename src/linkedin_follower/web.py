@@ -208,7 +208,11 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     def run_view(current, run, owner):
         if access is None:
             return {key: value for key, value in run.items() if key != "owner"}
-        view = {**run, "queue_position": current.queue_position(run["id"])}
+        view = {
+            **run,
+            "queue_position": current.queue_position(run["id"]),
+            "active": current.active_run(run["id"]) is not None,
+        }
         if run["owner"] == owner:
             return {**view, "owned": True}
         return {**view, "owned": False, "options": {"platform": run["options"]["platform"]}}

@@ -399,6 +399,46 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_admin_can_stop_another_users_active_run(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {}, prepend() {},
+                querySelectorAll: () => [], getContext: () => ({clearRect() {}}),
+                elements: {}, value: '', childElementCount: 0,
+            };
+            const other = {id: 'other', owner: 'other@example.test', owned: false, state: 'running', active: true,
+                people: 1, completed: 0, stopped_platforms: [], options: {platform: 'linkedin'}};
+            const requests = [];
+            const context = vm.createContext({
+                document: {getElementById: get}, Option: class {}, setInterval() {},
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                fetch: async (path, options) => {
+                    requests.push([path, options?.method ?? 'GET']);
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: null, multi_user: true, runs: [other]}
+                        : {...other, state: 'stopping'}};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            (async () => {
+                await tick();
+                await tick();
+                assert.equal(get('history').value, other.id);
+                assert.equal(get('stop').disabled, false);
+                get('stop').onclick();
+                await tick();
+                await tick();
+                assert.deepEqual(requests.at(-1), ['/api/runs/other/stop', 'POST']);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_other_users_active_run_does_not_block_admin_people_search(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');

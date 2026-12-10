@@ -151,6 +151,7 @@ class TestWebAccess(TestCase):
                                  {"runs": [], "active": None, "multi_user": True})
                 admin_run = client.get("/api/runs", headers=admin).json()["runs"][0]
                 self.assertEqual((admin_run["owner"], admin_run["state"], admin_run["owned"]), (TODD, "running", False))
+                self.assertIs(admin_run["active"], True)
                 self.assertEqual(admin_run["options"], {"platform": "linkedin"})
                 self.assertEqual(client.get(f"{route}/results.csv", headers=todd).status_code, 200)
                 for headers in (amber, admin):
