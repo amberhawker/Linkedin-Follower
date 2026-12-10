@@ -398,6 +398,7 @@ function inputChanged(kind) {
 
 function sourceChanged() {
     if (!discovery || discovery.state === 'searching') {
+        byId('notice').textContent = '';
         render();
         return;
     }

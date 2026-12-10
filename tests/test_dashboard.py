@@ -192,10 +192,8 @@ class TestDashboard(TestCase):
                 ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
             const accountForm = get('account-search');
             accountForm.elements = {platform: {value: 'all'}, people: {value: ''}};
-            accountForm.values = {
-                platform: 'all',
-                people: ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics', 'Smith, Jane |'].join(String.fromCharCode(10)),
-            };
+            const validPeople = ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics', 'Smith, Jane |'].join(String.fromCharCode(10));
+            accountForm.values = {platform: 'all', people: validPeople};
             const accountRun = {id: 'accounts', state: 'ready', people: 2, completed: 0, stopped_platforms: [],
                 options: {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence', account_search: {platform: 'all', people: [
@@ -232,6 +230,17 @@ class TestDashboard(TestCase):
                 await flush();
                 get('source').value = 'accounts';
                 get('source').change();
+                accountForm.values.people = '';
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Enter at least one person.');
+                assert.equal(bodies.length, 0);
+                get('source').value = 'company';
+                get('source').change();
+                assert.equal(get('notice').textContent, '');
+                get('source').value = 'accounts';
+                get('source').change();
+
+                accountForm.values.people = validPeople;
                 accountForm.submit({preventDefault() {}});
                 await flush();
                 assert.deepEqual(bodies[0], {
