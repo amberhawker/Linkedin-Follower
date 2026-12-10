@@ -106,6 +106,21 @@ class TestLiveChrome(IsolatedAsyncioTestCase):
         await screen.close()
         self.assertTrue(socket.closed)
 
+    async def test_wait_for_login_polls_until_the_session_is_detected(self):
+        events = []
+        live = LiveChrome(events.append, lambda frame: None)
+        platform = SimpleNamespace(
+            key="linkedin", name="LinkedIn",
+            is_logged_in=AsyncMock(side_effect=[False, False, True]),
+        )
+        with patch("linkedin_follower.live_chrome.LOGIN_CHECK_INTERVAL", 0.01):
+            await asyncio.wait_for(live.wait_for_login(object(), object(), platform), 1)
+        self.assertEqual(platform.is_logged_in.await_count, 3)
+        self.assertEqual(events, [
+            {"type": "login_required", "platform": "linkedin"},
+            {"type": "login_closed"},
+        ])
+
     def controlled(self, text):
         client = object()
         live = LiveChrome(lambda event: None, lambda event: None)

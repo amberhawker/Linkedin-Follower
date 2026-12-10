@@ -57,11 +57,15 @@ Do not click "Follow", "Message", or "Endorse".
 
     async def is_logged_in(self, page, context) -> bool:
         parsed = urlsplit(await page.url())
-        return (
-            parsed.scheme == "https"
-            and parsed.hostname in {"linkedin.com", "www.linkedin.com"}
-            and parsed.path.rstrip("/") == "/feed"
-        )
+        first_segment = parsed.path.strip("/").partition("/")[0].lower()
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in {"linkedin.com", "www.linkedin.com"}
+            or first_segment in {"authwall", "checkpoint", "login", "signup", "uas"}
+        ):
+            return False
+        cookies = await context.cookies(self.login_url)
+        return any(cookie.name == "li_at" and cookie.value for cookie in cookies)
 
     async def read_outcome(self, stagehand, page, *, after_action: bool) -> str | None:
         result = await stagehand.extract(

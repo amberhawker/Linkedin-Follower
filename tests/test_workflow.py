@@ -264,6 +264,39 @@ class TestProfiles(TestCase):
             self.assertEqual(default.lookup("Todd", "Data Ops"), TODD)
 
 
+class TestPlatformLogin(IsolatedAsyncioTestCase):
+    async def login_state(self, url, cookies):
+        page = SimpleNamespace(url=AsyncMock(return_value=url))
+        context = SimpleNamespace(cookies=AsyncMock(return_value=cookies))
+        state = await LINKEDIN.is_logged_in(page, context)
+        return state, context
+
+    async def test_linkedin_login_uses_the_session_cookie_outside_the_feed(self):
+        session = SimpleNamespace(name="li_at", value="session")
+        for url in (
+            FEED_URL, TODD, "https://www.linkedin.com/feed/following/",
+            "https://www.linkedin.com/", "https://linkedin.com/in/todd/",
+        ):
+            with self.subTest(url=url):
+                state, context = await self.login_state(url, [session])
+                self.assertTrue(state)
+                context.cookies.assert_awaited_once_with(LINKEDIN.login_url)
+
+    async def test_linkedin_login_rejects_missing_sessions_and_auth_pages(self):
+        session = SimpleNamespace(name="li_at", value="session")
+        for url, cookies in (
+            (FEED_URL, []),
+            (FEED_URL, [SimpleNamespace(name="li_at", value="")]),
+            ("https://www.linkedin.com/uas/login", [session]),
+            ("https://www.linkedin.com/checkpoint/challenge", [session]),
+            ("https://www.linkedin.com/authwall", [session]),
+            ("https://example.com/feed/", [session]),
+        ):
+            with self.subTest(url=url, cookies=cookies):
+                state, _ = await self.login_state(url, cookies)
+                self.assertFalse(state)
+
+
 class TestCLI(TestCase):
     def test_exit_distinguishes_platform_stop_from_finished_spreadsheet(self):
         for result, expected in (
@@ -612,9 +645,10 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.open_platform.assert_not_awaited()
             process.assert_not_awaited()
 
-    async def test_login_checks_feed_not_presence_of_profile_dir(self):
+    async def test_login_checks_session_not_presence_of_profile_dir(self):
         page = AsyncMock()
         context = AsyncMock()
+        context.cookies.return_value = [SimpleNamespace(name="li_at", value="session")]
         page.url.return_value = "https://www.linkedin.com/login"
         with self.assertRaisesRegex(RuntimeError, "login is required"):
             await ensure_login(page, context)
