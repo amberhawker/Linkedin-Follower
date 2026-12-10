@@ -333,6 +333,58 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_switching_search_kind_disables_start_for_selected_workbook(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}};
+            const ready = {id: 'ready', state: 'ready', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [ready]})}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                vm.runInContext(`showDiscovery({id: 'job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+                get('history').value = ready.id;
+                await get('history').onchange();
+                await flush();
+                assert.equal(get('start').disabled, false);
+
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(connections[0].closed, undefined);
+                assert.equal(get('history').value, ready.id);
+                assert.equal(get('start').disabled, true);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dashboard_discovery_running_status(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');
