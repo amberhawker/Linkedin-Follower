@@ -5,6 +5,9 @@ from stagehand.browser_context import BrowserContext
 from stagehand.page import Page
 
 
+STAGEHAND_OPERATION_TIMEOUT_MS = 120_000
+
+
 class Platform(ABC):
     key: str
     name: str
