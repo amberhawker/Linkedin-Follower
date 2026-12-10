@@ -67,6 +67,29 @@ class TestChromeStartup(IsolatedAsyncioTestCase):
         stagehand.close.assert_awaited_once()
         self.assertTrue(any("Stagehand ready" in line for line in logs.output))
 
+    async def test_stagehand_close_timeout_still_closes_the_browser(self):
+        profile = Path(self.enterContext(TemporaryDirectory()))
+        browser = SimpleNamespace(close=AsyncMock())
+
+        async def hang_close():
+            await asyncio.Event().wait()
+
+        stagehand = SimpleNamespace(close=hang_close)
+        with patch.dict(os.environ, {"CHROME_START_TIMEOUT": "181"}), \
+             patch("linkedin_follower.setup.STAGEHAND_CLOSE_TIMEOUT_SECONDS", 0.01), \
+             patch("linkedin_follower.setup._find_chrome_path", return_value="chrome"), \
+             patch("linkedin_follower.setup.asyncio.create_subprocess_exec", AsyncMock(return_value=Mock())), \
+             patch("linkedin_follower.setup._wait_for_chrome", AsyncMock()), \
+             patch("linkedin_follower.setup._close_chrome_process", AsyncMock()) as close_process, \
+             patch("linkedin_follower.setup.local_browser.connect", AsyncMock(return_value=browser)), \
+             patch("linkedin_follower.setup.Stagehand.create", AsyncMock(return_value=stagehand)):
+            with self.assertLogs("linkedin_follower.setup", level="WARNING") as logs:
+                async with chrome_session(profile):
+                    pass
+        browser.close.assert_awaited_once()
+        close_process.assert_awaited_once()
+        self.assertTrue(any("Stagehand close timed out" in line for line in logs.output))
+
     async def test_two_timeouts_report_the_startup_phase(self):
         path = Path(self.enterContext(TemporaryDirectory()))
         with patch("linkedin_follower.setup.timeouts.STAGEHAND_INIT_TIMEOUT_MS", 60000), \
