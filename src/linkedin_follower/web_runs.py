@@ -136,26 +136,58 @@ class RunStore:
         return directory / f"{run_id}.xlsx"
 
 
+@dataclass
+class ActiveRun:
+    run_id: str
+    owner: str | None
+    task: asyncio.Task
+    stop_event: asyncio.Event
+    live: LiveChrome | None = None
+    frame: dict | None = None
+
+
 class RunManager:
     def __init__(self, state_dir, execute):
         self.store = RunStore(state_dir / "web")
         self.execute = execute
-        self.task = None
-        self.run_id = None
-        self.stop_event = None
+        self.active = {}
         self.listeners = set()
-        self.frame = None
-        self.live = None
         self.queue = deque()
         self.closing = False
         self.queue_retry = None
+
+    @property
+    def run_id(self):
+        return next(iter(self.active), None)
+
+    @property
+    def task(self):
+        active = self.active.get(self.run_id)
+        return active.task if active else None
+
+    def active_run(self, run_id):
+        return self.active.get(run_id)
+
+    def active_for_owner(self, owner):
+        return next((run_id for run_id, active in self.active.items() if active.owner == owner), None)
+
+    def owner_busy(self, owner):
+        return self.active_for_owner(owner) is not None or any(run["owner"] == owner for run in self.queue)
+
+    def live_for(self, run_id):
+        active = self.active_run(run_id)
+        return active.live if active else None
+
+    def frame_for(self, run_id):
+        active = self.active_run(run_id)
+        return active.frame if active else None
 
     def changed(self):
         for listener in self.listeners:
             listener.set()
 
     def start(self, run, *, allow_queue=False):
-        if allow_queue and (self.run_id is not None or self.queue):
+        if allow_queue and self.owner_busy(run["owner"]):
             self.store.update(run["id"], "queued")
             self.queue.append(run)
             self.start_next()
@@ -165,27 +197,41 @@ class RunManager:
 
     def launch(self, run):
         self.store.update(run["id"], "running")
-        self.run_id = run["id"]
-        self.stop_event = asyncio.Event()
-        self.task = asyncio.create_task(self.run(run))
+        run_id = run["id"]
+        stop_event = asyncio.Event()
+        self.active[run_id] = ActiveRun(
+            run_id, run["owner"], asyncio.create_task(self.run(run)), stop_event,
+        )
         self.changed()
 
     def start_next(self):
-        if self.closing or self.run_id is not None or not self.queue:
+        if self.closing or not self.queue:
+            return
+        run = next((queued for queued in self.queue if self.active_for_owner(queued["owner"]) is None), None)
+        if run is None:
             return
         if self.queue_retry is not None:
             self.queue_retry.cancel()
             self.queue_retry = None
         try:
-            self.launch(self.queue[0])
+            self.launch(run)
         except sqlite3.Error:
             logger.error("Could not start the next queued run.")
             self.queue_retry = asyncio.get_running_loop().call_later(1, self.start_next)
         else:
-            self.queue.popleft()
+            self.queue.remove(run)
 
     def queue_position(self, run_id):
-        return next((position for position, run in enumerate(self.queue, 1) if run["id"] == run_id), None)
+        target = next((run for run in self.queue if run["id"] == run_id), None)
+        if target is None:
+            return None
+        position = 0
+        for queued in self.queue:
+            if queued["owner"] == target["owner"]:
+                position += 1
+            if queued["id"] == run_id:
+                return position
+        return None
 
     def cancel_queued(self, run_id):
         self.store.update(run_id, "cancelled")
@@ -193,13 +239,17 @@ class RunManager:
         self.start_next()
         self.changed()
 
-    def stop(self):
-        self.store.update(self.run_id, "stopping")
-        self.stop_event.set()
+    def stop(self, run_id):
+        active = self.active_run(run_id)
+        if active is None:
+            raise KeyError(run_id)
+        self.store.update(run_id, "stopping")
+        active.stop_event.set()
         self.changed()
 
     async def run(self, run):
         run_id = run["id"]
+        active = self.active[run_id]
         options = RunOptions(**run["options"])
         state = "failed"
         completed = 0
@@ -207,7 +257,7 @@ class RunManager:
         loop = asyncio.get_running_loop()
 
         def add_verbose(message):
-            if self.run_id == run_id:
+            if run_id in self.active:
                 try:
                     self.store.add_verbose(run_id, message)
                 except sqlite3.Error:
@@ -226,11 +276,11 @@ class RunManager:
             self.changed()
 
         def set_frame(frame):
-            if self.run_id == run_id:
-                self.frame = frame
+            if run_id in self.active:
+                active.frame = frame
                 self.changed()
 
-        self.live = LiveChrome(publish, set_frame)
+        active.live = LiveChrome(publish, set_frame)
         token = sink.set(lambda message: loop.call_soon_threadsafe(add_verbose, message))
         try:
             kwargs = {}
@@ -241,8 +291,10 @@ class RunManager:
                 ]
             if run["owner"] is not None:
                 kwargs["owner"] = run["owner"]
-            result = await self.execute(self.store.upload_path(run_id, run["owner"]), options, self.stop_event, on_status,
-                                        self.live, **kwargs)
+            result = await self.execute(
+                self.store.upload_path(run_id, run["owner"]), options, active.stop_event, on_status, active.live,
+                **kwargs,
+            )
             completed = len(result.completed_urls)
             stopped_platforms = result.stopped_platforms
             state = {"cancelled": "cancelled", "platform_block": "platform_stopped", None: "finished"}[result.stop_reason]
@@ -261,17 +313,14 @@ class RunManager:
         finally:
             sink.reset(token)
             try:
-                await self.live.close()
+                await active.live.close()
             finally:
                 try:
                     self.store.update(run_id, state, completed, stopped_platforms)
                 except sqlite3.Error:
                     logger.error("Could not save the final run state.")
                 finally:
-                    self.live = None
-                    self.frame = None
-                    self.run_id = None
-                    self.stop_event = None
+                    self.active.pop(run_id, None)
                     self.start_next()
                     self.changed()
 
@@ -279,13 +328,16 @@ class RunManager:
         self.closing = True
         if self.queue_retry is not None:
             self.queue_retry.cancel()
-        if self.task and not self.task.done():
-            self.stop_event.set()
+        tasks = [active.task for active in self.active.values() if not active.task.done()]
+        for active in self.active.values():
+            active.stop_event.set()
+        if tasks:
             try:
-                await asyncio.wait_for(asyncio.shield(self.task), timeout=10)
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
             except TimeoutError:
-                self.task.cancel()
-                await asyncio.gather(self.task, return_exceptions=True)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         self.store.db.close()
 
 
