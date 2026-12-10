@@ -167,16 +167,16 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     @asynccontextmanager
     async def lifespan(app):
         app.state.manager = RunManager(state_dir, execute)
-        app.state.discovery_lock = asyncio.Lock()
+        app.state.discovery_locks = {}
         app.state.discovery_jobs = {}
-        app.state.discovery_task = None
+        app.state.discovery_tasks = {}
         try:
             yield
         finally:
-            if app.state.discovery_task is not None:
-                for job in app.state.discovery_jobs.values():
-                    job.stop.set()
-                await app.state.discovery_task
+            for job in app.state.discovery_jobs.values():
+                job.stop.set()
+            if app.state.discovery_tasks:
+                await asyncio.gather(*app.state.discovery_tasks.values(), return_exceptions=True)
             await app.state.manager.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -344,11 +344,16 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         run = current.store.new(upload_id(), options, people, discovered=matches, owner=owner)
         return run_view(current, run, owner)
 
+    def discovery_lock_for(owner):
+        if owner not in app.state.discovery_locks:
+            app.state.discovery_locks[owner] = asyncio.Lock()
+        return app.state.discovery_locks[owner]
+
     @app.post("/api/discover", status_code=201)
     async def discover_company(request: Request):
         current = manager(request)
         query = await company_query(request)
-        lock = app.state.discovery_lock
+        lock = discovery_lock_for(owner_of(request))
         if lock.locked():
             raise HTTPException(409, "A company search is already running.")
         async with lock:
@@ -366,11 +371,11 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     async def start_discovery(request: Request):
         current = manager(request)
         query = await company_query(request)
-        lock = app.state.discovery_lock
+        owner = owner_of(request)
+        lock = discovery_lock_for(owner)
         if lock.locked():
             raise HTTPException(409, "A people search is already running.")
         await lock.acquire()
-        owner = owner_of(request)
         job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id(), platform=query.platform)
         loop = asyncio.get_running_loop()
 
@@ -402,8 +407,10 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 progress_sink.reset(progress_token)
                 sink.reset(verbose_token)
                 lock.release()
+                if app.state.discovery_tasks.get(owner) is asyncio.current_task():
+                    app.state.discovery_tasks.pop(owner, None)
 
-        app.state.discovery_task = asyncio.create_task(find())
+        app.state.discovery_tasks[owner] = asyncio.create_task(find())
         return job.view()
 
     def discovery_for(request, job_id):
