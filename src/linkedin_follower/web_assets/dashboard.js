@@ -1,6 +1,7 @@
 const byId = id => document.getElementById(id);
 const setup = byId('setup');
 const companySearch = byId('company-search');
+const accountSearch = byId('account-search');
 const source = byId('source');
 const history = byId('history');
 const canvas = byId('chrome');
@@ -13,7 +14,7 @@ let run = null, active = null, socket = null, login = null, control = false;
 let multiUser = false;
 let otherRunIds = new Set();
 let frame = null, frameVersion = 0, pending = false, previewReady = false, reconnecting = false;
-const dirtyInputs = {workbook: false, company: false};
+const dirtyInputs = {workbook: false, company: false, accounts: false};
 let discovery = null;
 let discoveryVerbose = false;
 let discoveryLogVisible = false;
@@ -80,29 +81,53 @@ function currentDirty() {
     return dirtyInputs[source.value] === true;
 }
 
+function discoverySource(job = discovery) {
+    return job?.kind === 'accounts' ? 'accounts' : 'company';
+}
+
+function isDiscoveryRun(item = run) {
+    return Boolean(item?.options.company_search || item?.options.account_search);
+}
+
+function runInputSource(item = run) {
+    if (item?.options.account_search) return 'accounts';
+    if (item?.options.company_search) return 'company';
+    return 'workbook';
+}
+
 function render() {
     const isCompany = source.value === 'company';
+    const isAccounts = source.value === 'accounts';
+    const isSearch = isCompany || isAccounts;
     const finding = discovery?.state === 'searching';
-    const inputsDirtied = currentDirty();
+    const inputsDirtied = currentDirty() || Boolean(run && source.value !== runInputSource());
     byId('profiles-empty').hidden = profiles.size > 0;
     byId('log-empty').hidden = byId('log').childElementCount > 0;
     byId('profiles-empty').textContent = finding ? 'Searching for matching profiles…' :
-        run ? 'No profile updates for this run yet.' : 'Validate a workbook or find people to see profiles here.';
-    setup.hidden = byId('validate').hidden = isCompany;
+        run ? 'No profile updates for this run yet.' : 'Validate a workbook or run a search to see profiles here.';
+    setup.hidden = byId('validate').hidden = isSearch;
     companySearch.hidden = byId('discover').hidden = !isCompany;
+    accountSearch.hidden = byId('find-accounts').hidden = !isAccounts;
     byId('validate').disabled = pending;
     byId('discover').disabled = pending || finding || hasOwnActiveRun();
-    byId('discover').textContent = finding ? 'Searching…' : 'Find people';
-    byId('discover').setAttribute('aria-busy', String(finding));
+    byId('find-accounts').disabled = pending || finding || hasOwnActiveRun();
+    byId('discover').textContent = finding && discoverySource() === 'company' ? 'Searching…' : 'Find people';
+    byId('find-accounts').textContent = finding && discoverySource() === 'accounts' ? 'Searching…' : 'Find accounts';
+    byId('discover').setAttribute('aria-busy', String(finding && discoverySource() === 'company'));
+    byId('find-accounts').setAttribute('aria-busy', String(finding && discoverySource() === 'accounts'));
     byId('cancel-search').hidden = !finding;
     byId('cancel-search').disabled = !discovery?.id || Boolean(discovery.cancelling);
     byId('cancel-search').textContent = discovery?.cancelling ? 'Cancelling…' : 'Cancel search';
     source.disabled = history.disabled = finding;
-    for (const input of Object.values(companySearch.elements)) {
+    for (const input of Object.values(companySearch.elements ?? {})) {
         if (input === byId('discover')) continue;
         if (input && typeof input === 'object' && 'value' in input) {
             input.disabled = finding || (input === companySearch.elements.limit && companySearch.elements.find_all.checked);
         }
+    }
+    for (const input of Object.values(accountSearch.elements ?? {})) {
+        if (input === byId('find-accounts')) continue;
+        if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
     }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
     byId('run-platform').textContent = run?.options.platform ?? '—';
@@ -129,9 +154,9 @@ function render() {
     byId('run-state').setAttribute('data-state', showingDiscoveryLog() ? discovery.state : (run?.state ?? 'idle'));
     byId('start').disabled = pending || inputsDirtied || (!multiUser && active !== null) || run?.owned === false ||
         run?.state !== 'ready' ||
-        (run.options.company_search && !previewReady);
-    byId('discovery-start-note').hidden = inputsDirtied || !isCompany || run?.owned === false ||
-        run?.state !== 'ready' || !run.options.company_search;
+        (isDiscoveryRun() && !previewReady);
+    byId('discovery-start-note').hidden = inputsDirtied || !isSearch || run?.owned === false ||
+        run?.state !== 'ready' || !isDiscoveryRun();
     const queued = run?.state === 'queued';
     byId('stop').hidden = finding;
     byId('stop').textContent = queued ? 'Cancel queue' : 'Stop';
@@ -139,7 +164,7 @@ function render() {
     byId('export').hidden = !run || run.owned === false || run.state === 'ready' || queued;
     if (run) byId('export').href = `/api/runs/${run.id}/results.csv`;
     const sheet = byId('export-sheet');
-    sheet.hidden = !run?.options.company_search || run.owned === false;
+    sheet.hidden = !isDiscoveryRun() || run.owned === false;
     if (!sheet.hidden) sheet.href = `/api/runs/${run.id}/results.xlsx`;
     byId('mode').textContent = reconnecting ? 'Reconnecting…' : control ? 'Control active' : 'View only';
     byId('control').disabled = !login || !frame;
@@ -172,7 +197,7 @@ function appendLog(message, verbose = false) {
 function updateProfile(event, profile) {
     const { name, organization } = event.person;
     const label = pretty(event.status);
-    const key = profile || run?.options.company_search
+    const key = profile || isDiscoveryRun()
         ? JSON.stringify([event.platform, event.url]) : JSON.stringify([name, organization, event.platform]);
     let row = profiles.get(key);
     if (!row) {
@@ -187,7 +212,8 @@ function updateProfile(event, profile) {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             row.cells[0].replaceChildren(link);
-            row.cells[1].append(` · ${profile.role}`);
+            const detail = profile.role || profile.info;
+            if (detail) row.cells[1].append(` · ${detail}`);
         }
         profiles.set(key, row);
     }
@@ -372,14 +398,15 @@ function inputChanged(kind) {
 
 function sourceChanged() {
     if (!discovery || discovery.state === 'searching') {
-        inputChanged(source.value);
+        byId('notice').textContent = '';
+        render();
         return;
     }
     action(async () => {
         if (source.value === 'workbook') {
             const item = lastRunSelection ? await listRuns(lastRunSelection.id) : await listRuns('');
             select(item ?? null);
-        } else {
+        } else if (discoverySource() === source.value) {
             select(null);
             history.value = '';
             history.title = '';
@@ -414,6 +441,7 @@ async function copyLocal(text) {
 source.addEventListener('change', sourceChanged);
 setup.addEventListener('input', () => inputChanged('workbook'));
 companySearch.addEventListener('input', () => inputChanged('company'));
+accountSearch.addEventListener('input', () => inputChanged('accounts'));
 setup.addEventListener('invalid', event => {
     const disclosure = event.target.closest('details');
     if (disclosure) disclosure.open = true;
@@ -431,19 +459,9 @@ setup.addEventListener('submit', event => {
         byId('notice').textContent = 'Workbook ready.';
     });
 });
-companySearch.addEventListener('submit', event => {
-    event.preventDefault();
-    if (pending || hasOwnActiveRun()) return;
-    const fields = new FormData(companySearch);
-    const options = {
-        company: fields.get('company'),
-        roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
-        location: fields.get('location'),
-        limit: companySearch.elements.find_all.checked ? null : Number(fields.get('limit')),
-        platform: fields.get('platform') || 'linkedin',
-    };
+function beginDiscovery(options, kind, emptyNotice) {
     discoveryVerbose = false;
-    discovery = {state: 'searching', platform: options.platform, searched: 0, rejected: 0, profiles: []};
+    discovery = {state: 'searching', kind, platform: options.platform, searched: 0, rejected: 0, profiles: []};
     select(null);
     history.value = '';
     history.title = '';
@@ -463,12 +481,10 @@ companySearch.addEventListener('submit', event => {
                 const item = await listRuns(discovery.run.id);
                 if (item && discoveryVerbose) verboseRuns.add(item.id);
                 discovery = null;
-                dirtyInputs.company = false;
+                dirtyInputs[kind] = false;
                 select(item);
             } else if (discovery.state === 'empty') {
-                const platform = companySearch.elements.platform?.selectedOptions?.[0]?.textContent;
-                const label = options.platform === 'all' ? '' : `${platform ?? 'LinkedIn'} `;
-                byId('notice').textContent = `No matching ${label}profiles found.`;
+                byId('notice').textContent = emptyNotice();
             } else if (discovery.state === 'cancelled') {
                 byId('notice').textContent = 'Search cancelled.';
             }
@@ -477,10 +493,74 @@ companySearch.addEventListener('submit', event => {
             throw error;
         }
     });
+}
+
+companySearch.addEventListener('submit', event => {
+    event.preventDefault();
+    if (pending || hasOwnActiveRun()) return;
+    const fields = new FormData(companySearch);
+    const options = {
+        company: fields.get('company'),
+        roles: fields.get('roles').split(',').map(role => role.trim()).filter(Boolean),
+        location: fields.get('location'),
+        limit: companySearch.elements.find_all.checked ? null : Number(fields.get('limit')),
+        platform: fields.get('platform') || 'linkedin',
+    };
+    beginDiscovery(options, 'company', () => {
+        const platform = companySearch.elements.platform?.selectedOptions?.[0]?.textContent;
+        const label = options.platform === 'all' ? '' : `${platform ?? 'LinkedIn'} `;
+        return `No matching ${label}profiles found.`;
+    });
+});
+
+function accountLine(person) {
+    if (!person.organization && !person.info && person.name.includes(',')) return `${person.name} |`;
+    const parts = [person.name];
+    if (person.organization || person.info) {
+        parts.push(person.organization || '');
+        if (person.info) parts.push(person.info);
+    }
+    return parts.join(' | ');
+}
+
+function parseAccountPeople(text) {
+    const people = [];
+    const invalid = [];
+    text.split(/\r?\n/).forEach((line, index) => {
+        line = line.trim();
+        if (!line) return;
+        const delimiter = line.includes('|') ? '|' : ',';
+        const parts = line.split(delimiter).map(part => part.trim());
+        const person = {
+            name: parts[0] ?? '',
+            organization: parts[1] ?? '',
+            info: parts.slice(2).join(delimiter === '|' ? ' | ' : ', ').trim(),
+        };
+        if (person.name) people.push(person);
+        else invalid.push(index + 1);
+    });
+    return {people, invalid};
+}
+
+accountSearch.addEventListener('submit', event => {
+    event.preventDefault();
+    if (pending || hasOwnActiveRun()) return;
+    const fields = new FormData(accountSearch);
+    const {people, invalid} = parseAccountPeople(fields.get('people') ?? '');
+    if (invalid.length) {
+        byId('notice').textContent = `Line ${invalid[0]} needs a name before the first comma or pipe.`;
+        return;
+    }
+    if (!people.length) {
+        byId('notice').textContent = 'Enter at least one person.';
+        return;
+    }
+    beginDiscovery({people, platform: fields.get('platform') || 'all'}, 'accounts',
+        () => 'No matching accounts found.');
 });
 
 function showDiscovery(job) {
-    const visible = source.value === 'company';
+    const visible = source.value === discoverySource(job);
     const sameJob = discovery?.id === job.id;
     const lastLog = visible && discoveryLogVisible && sameJob ? discovery?.log?.at(-1)?.id ?? 0 : 0;
     discovery = job;
@@ -532,23 +612,28 @@ byId('stop').onclick = () => action(async () => {
 });
 function restoreSettings(item) {
     if (item && item.owned !== false) {
-        const {platform, organization_column, skip_columns, stop_column, company_search} = item.options;
+        const {platform, organization_column, skip_columns, stop_column, company_search, account_search} = item.options;
         byId('workbook').value = '';
-        if (!company_search) {
+        if (!company_search && !account_search) {
             setup.elements.platform.value = platform;
             setup.elements.organization_column.value = organization_column;
             setup.elements.skip_columns.value = skip_columns.join(', ');
             setup.elements.stop_column.value = stop_column;
         }
-        source.value = company_search ? 'company' : 'workbook';
+        source.value = account_search ? 'accounts' : company_search ? 'company' : 'workbook';
         if (company_search) companySearch.elements.platform.value = platform;
         companySearch.elements.company.value = company_search?.company ?? '';
         companySearch.elements.roles.value = company_search?.roles.join(', ') ?? '';
         companySearch.elements.location.value = company_search?.location ?? '';
         companySearch.elements.find_all.checked = company_search?.limit === null;
         companySearch.elements.limit.value = company_search?.limit ?? companySearch.elements.limit.defaultValue;
+        if (account_search) {
+            accountSearch.elements.platform.value = platform;
+            accountSearch.elements.people.value = account_search.people.map(accountLine).join('\n');
+        }
         dirtyInputs.company = false;
-        if (!company_search) dirtyInputs.workbook = false;
+        dirtyInputs.accounts = false;
+        if (!company_search && !account_search) dirtyInputs.workbook = false;
     }
 }
 history.onchange = () => action(async () => {
