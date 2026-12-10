@@ -249,6 +249,11 @@ class TestDashboard(TestCase):
                 assert.equal(get('notice').textContent, 'Enter at least one person.');
                 assert.equal(bodies.length, 1);
 
+                accountForm.values.people = ['Todd', '| Acme'].join(String.fromCharCode(10));
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Line 2 needs a name before the first comma or pipe.');
+                assert.equal(bodies.length, 1);
+
                 get('history').value = accountRun.id;
                 await get('history').onchange();
                 await flush();
