@@ -89,12 +89,18 @@ function isDiscoveryRun(item = run) {
     return Boolean(item?.options.company_search || item?.options.account_search);
 }
 
+function runInputSource(item = run) {
+    if (item?.options.account_search) return 'accounts';
+    if (item?.options.company_search) return 'company';
+    return 'workbook';
+}
+
 function render() {
     const isCompany = source.value === 'company';
     const isAccounts = source.value === 'accounts';
     const isSearch = isCompany || isAccounts;
     const finding = discovery?.state === 'searching';
-    const inputsDirtied = currentDirty();
+    const inputsDirtied = currentDirty() || Boolean(run && source.value !== runInputSource());
     byId('profiles-empty').hidden = profiles.size > 0;
     byId('log-empty').hidden = byId('log').childElementCount > 0;
     byId('profiles-empty').textContent = finding ? 'Searching for matching profiles…' :
@@ -391,7 +397,7 @@ function inputChanged(kind) {
 
 function sourceChanged() {
     if (!discovery || discovery.state === 'searching') {
-        inputChanged(source.value);
+        render();
         return;
     }
     action(async () => {
@@ -403,8 +409,6 @@ function sourceChanged() {
             history.value = '';
             history.title = '';
             showDiscovery(discovery);
-        } else {
-            inputChanged(source.value);
         }
     });
 }
