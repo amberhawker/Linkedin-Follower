@@ -119,8 +119,12 @@ def login_page(failed=False):
 
 
 def dashboard(default_platform):
-    platforms = "".join(f'<option value="{key}"{" selected" if key == default_platform else ""}>'
-                        f'{PLATFORMS[key].name if key in PLATFORMS else "All"}</option>' for key in platform_choices())
+    def platform_options(selected):
+        return "".join(f'<option value="{key}"{" selected" if key == selected else ""}>'
+                       f'{PLATFORMS[key].name if key in PLATFORMS else "All"}</option>' for key in platform_choices())
+
+    platforms = platform_options(default_platform)
+    account_platforms = platform_options(ALL_PLATFORMS)
     return page("Dashboard", f"""<main><header class="app-header">
         <div class="brand"><h1>Follower<span class="brand-mark" aria-hidden="true">↗</span></h1>
         <p class="brand-context">{" / ".join(platform.name for platform in PLATFORMS.values())}</p></div>
@@ -129,7 +133,8 @@ def dashboard(default_platform):
         <div class="layout"><section class="setup-panel" aria-labelledby="setup-heading">
         <h2 id="setup-heading"><span class="section-index" aria-hidden="true">01</span>New run</h2>
         <label class="source-field" for="source">Input<select id="source">
-        <option value="workbook">Workbook</option><option value="company">People search</option></select>
+        <option value="workbook">Workbook</option><option value="company">People search</option>
+        <option value="accounts">Account search</option></select>
         </label>
         <form id="setup"><label>Workbook <input type="file" id="workbook" accept=".xlsx" required></label>
         <label>Search platform <select name="platform">{platforms}</select></label>
@@ -147,8 +152,14 @@ def dashboard(default_platform):
         <label class="find-all"><input name="find_all" type="checkbox"> Find all</label>
         <label>Maximum people <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
         </form>
+        <form id="account-search" hidden>
+        <label>Search platform <select name="platform">{account_platforms}</select></label>
+        <label>People <textarea name="people" rows="7" required></textarea></label>
+        <p class="field-help">One person per line (up to {MAX_ACCOUNT_SEARCH_PEOPLE}): name | company (optional) | info (optional).</p>
+        </form>
         <div class="actions prepare-actions"><button class="primary" id="validate" form="setup">Validate workbook</button>
         <button class="primary" id="discover" form="company-search" hidden>Find people</button>
+        <button class="primary" id="find-accounts" form="account-search" hidden>Find accounts</button>
         <button id="cancel-search" type="button" hidden>Cancel search</button>
         </div><p id="notice" role="status"></p>
         <div class="history-field">

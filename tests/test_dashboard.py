@@ -174,6 +174,92 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_account_search_submits_people_and_restores_account_history(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            const accountForm = get('account-search');
+            accountForm.elements = {platform: {value: 'all'}, people: {value: ''}};
+            accountForm.values = {
+                platform: 'all',
+                people: ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics'].join(String.fromCharCode(10)),
+            };
+            const accountRun = {id: 'accounts', state: 'ready', people: 2, completed: 0, stopped_platforms: [],
+                options: {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence', account_search: {platform: 'all', people: [
+                        {name: 'Todd', organization: 'Acme', info: 'recruiter'},
+                        {name: 'Amber', organization: 'Example', info: ''},
+                    ]}}};
+            const requests = [];
+            const bodies = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class { close() {} },
+                FormData: class {
+                    constructor(form) { this.form = form; }
+                    get(key) { return this.form.values?.[key]; }
+                },
+                fetch: async (path, request) => {
+                    requests.push(path);
+                    if (request?.body) bodies.push(JSON.parse(request.body));
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: null, runs: [accountRun]}
+                        : {id: 'job', state: 'empty', kind: 'accounts', searched: 2, profiles: [], platform: 'all'}};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                get('source').value = 'accounts';
+                get('source').change();
+                accountForm.submit({preventDefault() {}});
+                await flush();
+                assert.deepEqual(bodies[0], {
+                    people: [
+                        {name: 'Todd', organization: 'Acme', info: 'recruiter, Toronto'},
+                        {name: 'Amber', organization: 'Example', info: 'devrel, robotics'},
+                    ],
+                    platform: 'all',
+                });
+                assert.equal(get('notice').textContent, 'No matching accounts found.');
+                assert.equal(get('run-state').textContent, 'No matches');
+                assert.equal(get('account-search').hidden, false);
+                assert.equal(get('find-accounts').hidden, false);
+                assert.equal(get('company-search').hidden, true);
+
+                accountForm.values.people = '   ';
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Enter at least one person.');
+                assert.equal(bodies.length, 1);
+
+                get('history').value = accountRun.id;
+                await get('history').onchange();
+                await flush();
+                assert.equal(get('source').value, 'accounts');
+                assert.equal(accountForm.elements.people.value,
+                    ['Todd | Acme | recruiter', 'Amber | Example'].join(String.fromCharCode(10)));
+                assert.equal(get('discovery-start-note').hidden, false);
+                assert.equal(get('export-sheet').hidden, false);
+                assert.equal(get('export-sheet').href, '/api/runs/accounts/results.xlsx');
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dashboard_discovery_running_status(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');
