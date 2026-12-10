@@ -928,6 +928,27 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                              [(TODD, "failed"), (AMBER, "already_connected_or_pending")])
             stagehand.act.assert_not_awaited()
 
+    async def test_linkedin_404_clears_cache_and_continues(self):
+        page = AsyncMock()
+        page.url.side_effect = ["https://www.linkedin.com/404/", AMBER]
+        stagehand = AsyncMock()
+        stagehand.extract.return_value = Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False))
+        browser = BrowserSession(stagehand, page)
+        with TemporaryDirectory() as directory:
+            runner = self.runner(directory, browser.process, [Person("Todd", "Data Ops"), Person("Amber", "Sales")])
+            runner.state.remember(AMBER, "Amber", "Sales")
+            statuses = []
+            with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+                self.assertEqual(await runner.run_parallel(on_status=statuses.append), RunResult((AMBER,)))
+            runner.state.load()
+            self.assertIsNone(runner.state.lookup("Todd", "Data Ops"))
+            self.assertEqual(runner.state.lookup("Amber", "Sales"), AMBER)
+            self.assertEqual([(status.url, status.status) for status in statuses if status.status in
+                              {"failed", "already_connected_or_pending"}],
+                             [(TODD, "failed"), (AMBER, "already_connected_or_pending")])
+            stagehand.extract.assert_awaited_once()
+            stagehand.act.assert_not_awaited()
+
     async def test_redirect_to_login_remains_blocked(self):
         page = AsyncMock()
         page.url.return_value = "https://www.linkedin.com/login"

@@ -69,6 +69,9 @@ class BrowserSession:
         current = self.platform.profile_url(current_url)
         if self.platform.same_profile(url, current_url, initial=initial):
             return None, current
+        if self.platform.is_missing_profile_redirect(current_url):
+            logger.warning("%s reported the profile as unavailable; skipping the stale profile.", self.platform.name)
+            return "stale_profile", current
         if current is not None:
             logger.warning("Chrome redirected to a different profile; skipping the requested profile.")
             return "stale_profile", current

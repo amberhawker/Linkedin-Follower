@@ -55,6 +55,17 @@ Do not click "Follow", "Message", or "Endorse".
     def search_query(self, name: str, organization: str) -> str:
         return f"linkedin {name} {organization}"
 
+    def is_missing_profile_redirect(self, url: str) -> bool:
+        try:
+            parsed = urlsplit(url.strip())
+        except ValueError:
+            return False
+        return (
+            parsed.scheme in {"http", "https"}
+            and re.fullmatch(r"(?:(?:www|[a-z]{2})\.)?linkedin\.com", parsed.netloc, re.IGNORECASE) is not None
+            and parsed.path.rstrip("/").lower() == "/404"
+        )
+
     async def is_logged_in(self, page, context) -> bool:
         parsed = urlsplit(await page.url())
         first_segment = parsed.path.strip("/").partition("/")[0].lower()
