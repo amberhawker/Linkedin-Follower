@@ -34,6 +34,10 @@ class Platform(ABC):
         requested_url = self.profile_url(requested)
         return requested_url is not None and requested_url == self.profile_url(current)
 
+    def is_missing_profile_redirect(self, url: str) -> bool:
+        """Return whether a redirect conclusively means the requested profile is unavailable."""
+        return False
+
     @abstractmethod
     async def is_logged_in(self, page: Page, context: BrowserContext) -> bool:
         """Check whether the current browser session is signed in."""
