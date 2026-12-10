@@ -301,7 +301,7 @@ class TestDashboard(TestCase):
                 ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
             get('company-search').elements = Object.fromEntries(
                 ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
-            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}};
+            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}, submit: get('find-accounts')};
             const previous = {id: 'previous', state: 'running', people: 1, completed: 0, stopped_platforms: [],
                 options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence'}};
