@@ -517,22 +517,33 @@ function accountLine(person) {
 }
 
 function parseAccountPeople(text) {
-    return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const people = [];
+    const invalid = [];
+    text.split(/\r?\n/).forEach((line, index) => {
+        line = line.trim();
+        if (!line) return;
         const delimiter = line.includes('|') ? '|' : ',';
         const parts = line.split(delimiter).map(part => part.trim());
-        return {
+        const person = {
             name: parts[0] ?? '',
             organization: parts[1] ?? '',
             info: parts.slice(2).join(delimiter === '|' ? ' | ' : ', ').trim(),
         };
-    }).filter(person => person.name);
+        if (person.name) people.push(person);
+        else invalid.push(index + 1);
+    });
+    return {people, invalid};
 }
 
 accountSearch.addEventListener('submit', event => {
     event.preventDefault();
     if (pending || hasOwnActiveRun()) return;
     const fields = new FormData(accountSearch);
-    const people = parseAccountPeople(fields.get('people') ?? '');
+    const {people, invalid} = parseAccountPeople(fields.get('people') ?? '');
+    if (invalid.length) {
+        byId('notice').textContent = `Line ${invalid[0]} needs a name before the first comma or pipe.`;
+        return;
+    }
     if (!people.length) {
         byId('notice').textContent = 'Enter at least one person.';
         return;
