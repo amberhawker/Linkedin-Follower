@@ -24,7 +24,7 @@ from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.live_chrome import LiveChrome, Screencast
 from linkedin_follower.run_debug import debug, progress_log, sink
 from linkedin_follower.setup import BrowserStartupError
-from linkedin_follower.web import COOKIE, create_app, input_command, serve
+from linkedin_follower.web import COOKIE, MAX_DISCOVERY_BODY, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
 ORIGIN = {"Origin": "http://testserver"}
@@ -387,9 +387,27 @@ class TestWeb(TestCase):
         self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 401)
         self.sign_in()
         self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 422)
-        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * (32 * 1024))
+        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * MAX_DISCOVERY_BODY)
         response = self.client.post("/api/discover", content=iter(chunks), headers=headers)
         self.assertEqual(response.status_code, 413)
+
+    def test_account_discovery_accepts_escaped_unicode_at_the_people_limit(self):
+        discover_accounts = AsyncMock(return_value=[])
+        people = [{
+            "name": "😀" * 150,
+            "organization": "😀" * 150,
+            "info": "😀" * 500,
+        } for _ in range(20)]
+        payload = json.dumps({"people": people}).encode()
+        self.assertLess(len(payload), MAX_DISCOVERY_BODY)
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run,
+                                   discover_accounts=discover_accounts)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discovery-jobs", content=payload,
+                                   headers={"Content-Type": "application/json"})
+            self.assertEqual(response.status_code, 202)
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            self.assertEqual(self.wait_for_discovery(client, route, lambda job: job["state"] != "searching")["state"], "empty")
 
     def test_company_discovery_previews_and_starts_saved_matches(self):
         matches = [

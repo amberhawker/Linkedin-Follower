@@ -41,7 +41,7 @@ from linkedin_follower.web_storage import UserStorage
 COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-MAX_DISCOVERY_BODY = 32 * 1024
+MAX_DISCOVERY_BODY = 256 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -341,7 +341,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > MAX_DISCOVERY_BODY:
-                raise HTTPException(413, "Discovery search requests must be 32 KB or smaller.")
+                raise HTTPException(413, f"Discovery search requests must be {MAX_DISCOVERY_BODY // 1024} KB or smaller.")
             data.extend(chunk)
         try:
             return json.loads(data)
