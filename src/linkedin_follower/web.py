@@ -152,10 +152,10 @@ def dashboard(default_platform):
         <label class="find-all"><input name="find_all" type="checkbox"> Find all</label>
         <label>Maximum people <input name="limit" type="number" min="1" max="{MAX_LIMIT}" value="{DEFAULT_LIMIT}" required></label>
         </form>
-        <form id="account-search" hidden>
+        <form id="account-search" hidden novalidate>
         <label>Search platform <select name="platform">{account_platforms}</select></label>
-        <label>People <textarea name="people" rows="7" required></textarea></label>
-        <p class="field-help">One person per line (up to {MAX_ACCOUNT_SEARCH_PEOPLE}): name | company (optional) | info (optional).</p>
+        <label>People <textarea name="people" rows="7" required aria-describedby="account-people-help"></textarea></label>
+        <p class="field-help" id="account-people-help">One person per line (up to {MAX_ACCOUNT_SEARCH_PEOPLE}): name | company (optional) | info (optional).</p>
         </form>
         <div class="actions prepare-actions"><button class="primary" id="validate" form="setup">Validate workbook</button>
         <button class="primary" id="discover" form="company-search" hidden>Find people</button>
