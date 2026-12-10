@@ -44,6 +44,7 @@ class DiscoveredProfile:
     url: str
     platform: str = LINKEDIN.key
     seed_key: str | None = None
+    info: str = ""
 
     @property
     def person_key(self) -> str:

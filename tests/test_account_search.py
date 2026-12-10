@@ -119,7 +119,7 @@ class TestDiscoverAccountProfiles(IsolatedAsyncioTestCase):
             DiscoveredProfile("Todd", "Acme", "", URLS["todd"][platform], platform, "account:0")
             for platform in PLATFORMS
         ] + [
-            DiscoveredProfile("Amber", "", "robotics", URLS["amber"][platform], platform, "account:1")
+            DiscoveredProfile("Amber", "", "", URLS["amber"][platform], platform, "account:1", info="robotics")
             for platform in PLATFORMS
         ]
         self.assertEqual(matches, expected)

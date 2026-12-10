@@ -126,7 +126,8 @@ async def discover_account_profiles(
             if lookup.url:
                 key = (person_index, platform_index)
                 results[key] = DiscoveredProfile(
-                    person.name, person.organization, person.info, lookup.url, platform.key, f"account:{person_index}",
+                    person.name, person.organization, "", lookup.url, platform.key, f"account:{person_index}",
+                    info=person.info,
                 )
             if progress is not None:
                 progress(searched, ordered(), rejected)
