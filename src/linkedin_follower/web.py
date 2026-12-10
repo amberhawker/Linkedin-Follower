@@ -3,6 +3,7 @@ import asyncio
 import csv
 import hmac
 import io
+import json
 import logging
 import math
 import os
@@ -23,20 +24,24 @@ from pydantic import BaseModel, Field, ValidationError
 from websockets.exceptions import ConnectionClosed
 
 from linkedin_follower.Enrich import EXPORT_INPUT_COLUMNS, EXPORT_INPUT_SHEET, EXPORT_RESULTS_SHEET
+from linkedin_follower.account_search import (
+    ACCOUNT_FIELD_LIMIT, ACCOUNT_INFO_LIMIT, MAX_ACCOUNT_SEARCH_PEOPLE, AccountPerson, AccountSearch,
+)
 from linkedin_follower.discovery import DEFAULT_LIMIT, MAX_LIMIT, CompanySearch
 from linkedin_follower.hatz import HatzProfileMatchError
-from linkedin_follower.platforms import LINKEDIN, PLATFORMS, platform_choices
+from linkedin_follower.platforms import ALL_PLATFORMS, LINKEDIN, PLATFORMS, platform_choices
 from linkedin_follower.run_debug import progress_sink, sink
 from linkedin_follower.web_access import CloudflareAccess
 from linkedin_follower.web_runs import (
-    MAX_UPLOAD, VERBOSE_LIMIT, RunManager, RunOptions, real_discovery, real_runner, upload_id, validate_workbook,
+    MAX_UPLOAD, VERBOSE_LIMIT, RunManager, RunOptions, real_account_discovery, real_discovery, real_runner, upload_id,
+    validate_workbook,
 )
 from linkedin_follower.web_storage import UserStorage
 
 COOKIE = "follower_session"
 ASSETS = Path(__file__).with_name("web_assets")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-MAX_DISCOVERY_BODY = 32 * 1024
+MAX_DISCOVERY_BODY = 256 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -44,6 +49,7 @@ logger = logging.getLogger(__name__)
 class DiscoveryJob:
     id: str
     platform: str = LINKEDIN.key
+    kind: str = "company"
     stop: Event = field(default_factory=Event)
     state: str = "searching"
     searched: int = 0
@@ -62,8 +68,9 @@ class DiscoveryJob:
             buffer.append({"id": self.log_count, "message": message[:1000], "verbose": verbose})
 
     def view(self):
-        return {"id": self.id, "platform": self.platform, "state": self.state, "searched": self.searched,
-                "rejected": self.rejected, "log": sorted((*self.log, *self.verbose), key=lambda line: line["id"]),
+        return {"id": self.id, "platform": self.platform, "kind": self.kind, "state": self.state,
+                "searched": self.searched, "rejected": self.rejected,
+                "log": sorted((*self.log, *self.verbose), key=lambda line: line["id"]),
                 "profiles": [asdict(profile) for profile in self.matches],
                 "run": self.run, "error": self.error}
 
@@ -74,6 +81,17 @@ class DiscoveryRequest(BaseModel):
     location: str = Field(default="", max_length=150)
     limit: int | None = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     platform: str = LINKEDIN.key
+
+
+class AccountPersonRequest(BaseModel):
+    name: str = Field(max_length=ACCOUNT_FIELD_LIMIT)
+    organization: str = Field(default="", max_length=ACCOUNT_FIELD_LIMIT)
+    info: str = Field(default="", max_length=ACCOUNT_INFO_LIMIT)
+
+
+class AccountSearchRequest(BaseModel):
+    people: list[AccountPersonRequest] = Field(min_length=1, max_length=MAX_ACCOUNT_SEARCH_PEOPLE)
+    platform: str = ALL_PLATFORMS
 
 
 def same_origin(connection):
@@ -161,7 +179,7 @@ def dashboard(default_platform):
 
 
 def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, discover=real_discovery,
-               access=None, admins=()):
+               discover_accounts=real_account_discovery, access=None, admins=()):
     token = secrets.token_urlsafe(32)
 
     @asynccontextmanager
@@ -319,14 +337,20 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             if not saved:
                 path.unlink(missing_ok=True)
 
-    async def company_query(request):
+    async def discovery_payload(request):
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > MAX_DISCOVERY_BODY:
-                raise HTTPException(413, "Company search requests must be 32 KB or smaller.")
+                raise HTTPException(413, f"Discovery search requests must be {MAX_DISCOVERY_BODY // 1024} KB or smaller.")
             data.extend(chunk)
         try:
-            fields = DiscoveryRequest.model_validate_json(data)
+            return json.loads(data)
+        except ValueError as exc:
+            raise HTTPException(422, "Enter valid discovery search fields.") from exc
+
+    def company_from_payload(payload):
+        try:
+            fields = DiscoveryRequest.model_validate(payload)
         except ValidationError as exc:
             raise HTTPException(422, "Enter valid company search fields.") from exc
         try:
@@ -334,8 +358,27 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    async def company_query(request):
+        return company_from_payload(await discovery_payload(request))
+
+    async def discovery_query(request):
+        payload = await discovery_payload(request)
+        if not isinstance(payload, dict) or "people" not in payload:
+            return company_from_payload(payload)
+        try:
+            fields = AccountSearchRequest.model_validate(payload)
+        except ValidationError as exc:
+            raise HTTPException(422, "Enter valid account search fields.") from exc
+        try:
+            return AccountSearch(tuple(
+                AccountPerson(person.name, person.organization, person.info) for person in fields.people
+            ), fields.platform)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     def save_discovery(current, query, owner, matches):
-        options = RunOptions(query.platform, "Organization", ["Phone"], "Data Confidence", asdict(query))
+        discovery = {"company_search" if isinstance(query, CompanySearch) else "account_search": asdict(query)}
+        options = RunOptions(query.platform, "Organization", ["Phone"], "Data Confidence", **discovery)
         people = len({match.person_key for match in matches})
         run = current.store.new(upload_id(), options, people, discovered=matches, owner=owner)
         return run_view(current, run, owner)
@@ -361,13 +404,16 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     @app.post("/api/discovery-jobs", status_code=202)
     async def start_discovery(request: Request):
         current = manager(request)
-        query = await company_query(request)
+        query = await discovery_query(request)
+        account_search = isinstance(query, AccountSearch)
+        label = "Account search" if account_search else "People search"
         lock = app.state.discovery_lock
         if lock.locked():
-            raise HTTPException(409, "A people search is already running.")
+            raise HTTPException(409, "A discovery search is already running.")
         await lock.acquire()
         owner = owner_of(request)
-        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id(), platform=query.platform)
+        kind = "accounts" if account_search else "company"
+        job = app.state.discovery_jobs[owner] = DiscoveryJob(upload_id(), platform=query.platform, kind=kind)
         loop = asyncio.get_running_loop()
 
         def progress(searched, matches, rejected=0):
@@ -378,8 +424,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             verbose_token = sink.set(lambda message: loop.call_soon_threadsafe(job.add_log, message, True))
             progress_token = progress_sink.set(lambda message: loop.call_soon_threadsafe(job.add_log, message, False))
             try:
-                matches = await discover(query, stop_check=job.stop.is_set,
-                                         progress=lambda *args: loop.call_soon_threadsafe(progress, *args))
+                search = discover_accounts if account_search else discover
+                matches = await search(query, stop_check=job.stop.is_set,
+                                       progress=lambda *args: loop.call_soon_threadsafe(progress, *args))
                 if not job.stop.is_set():
                     job.matches = matches
                     if matches:
@@ -390,9 +437,9 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                             current.store.add_verbose(job.run["id"], line["message"])
                     job.state = "ready" if matches else "empty"
             except Exception as exc:
-                logger.warning("People search failed (%s).", type(exc).__name__)
+                logger.warning("%s failed (%s).", label, type(exc).__name__)
                 if not job.stop.is_set():
-                    job.error = str(exc) if isinstance(exc, HatzProfileMatchError) else "People search failed. Try again."
+                    job.error = str(exc) if isinstance(exc, HatzProfileMatchError) else f"{label} failed. Try again."
                     job.state = "failed"
             finally:
                 progress_sink.reset(progress_token)
@@ -446,19 +493,21 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         return run_view(current, current.store.get(run_id), owner)
 
     def run_results(current, run):
-        company_search = run["options"].get("company_search")
+        discovery_search = run["options"].get("company_search") or run["options"].get("account_search")
         results = {}
         for event in current.store.events(run["id"]):
-            if company_search and event["type"] == "discovered":
+            if discovery_search and event["type"] == "discovered":
                 profile = event["profile"]
                 identity = (profile["name"], profile["organization"], profile.get("platform", LINKEDIN.key))
-                results[(identity, profile["url"])] = ("matched", profile["url"], profile["role"])
+                results[(identity, profile["url"])] = (
+                    "matched", profile["url"], profile["role"], profile.get("info", "")
+                )
             elif event["type"] == "status":
                 person = event["person"]
                 identity = (person["name"], person["organization"], event["platform"])
-                key = (identity, event["url"] if company_search else None)
-                role = results[key][2] if key in results else None
-                results[key] = (event["status"], event["url"], role)
+                key = (identity, event["url"] if discovery_search else None)
+                role, info = results[key][2:4] if key in results else (None, "")
+                results[key] = (event["status"], event["url"], role, info)
         return results
 
     @app.get("/api/runs/{run_id}/results.csv")
@@ -468,7 +517,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow(("name", "organization", "platform", "status", "url"))
-        for (person, _), (status, url, _) in run_results(current, run).items():
+        for (person, _), (status, url, _, _) in run_results(current, run).items():
             writer.writerow(csv_cell(value) for value in (*person, status, url))
         return Response(output.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="results-{run_id}.csv"'})
@@ -477,18 +526,19 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
     async def export_sheet(request: Request, run_id: str):
         current = manager(request)
         run = run_for(current, run_id, owner_of(request))
-        if not run["options"].get("company_search"):
+        if not (run["options"].get("company_search") or run["options"].get("account_search")):
             raise HTTPException(404, "This run has no discovery results.")
         workbook = Workbook()
         upload = workbook.active
         upload.title = EXPORT_INPUT_SHEET
         upload.append(EXPORT_INPUT_COLUMNS)
         results = workbook.create_sheet(EXPORT_RESULTS_SHEET)
-        results.append(("Name", "Organization", "Role", "Platform", "URL", "Status"))
+        account_search = bool(run["options"].get("account_search"))
+        results.append(("Name", "Organization", "Info" if account_search else "Role", "Platform", "URL", "Status"))
         workbook.active = results
-        for ((name, organization, platform), _), (status, url, role) in run_results(current, run).items():
+        for ((name, organization, platform), _), (status, url, role, info) in run_results(current, run).items():
             append_sheet_text(upload, (organization, url))
-            append_sheet_text(results, (name, organization, role, platform, url, status))
+            append_sheet_text(results, (name, organization, info if account_search else role, platform, url, status))
         output = io.BytesIO()
         workbook.save(output)
         return Response(output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -18,11 +18,13 @@ from requests import HTTPError, ReadTimeout
 from starlette.websockets import WebSocketDisconnect
 
 from linkedin_follower.Enrich import Person, ProfileStatus, RunResult
+from linkedin_follower.account_search import AccountPerson, AccountSearch
 from linkedin_follower.discovery import CompanySearch, DiscoveredProfile
+from linkedin_follower.hatz import HatzProfileMatchError
 from linkedin_follower.live_chrome import LiveChrome, Screencast
 from linkedin_follower.run_debug import debug, progress_log, sink
 from linkedin_follower.setup import BrowserStartupError
-from linkedin_follower.web import COOKIE, create_app, input_command, serve
+from linkedin_follower.web import COOKIE, MAX_DISCOVERY_BODY, create_app, input_command, serve
 from linkedin_follower.web_runs import RunManager, RunOptions
 
 ORIGIN = {"Origin": "http://testserver"}
@@ -385,9 +387,27 @@ class TestWeb(TestCase):
         self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 401)
         self.sign_in()
         self.assertEqual(self.client.post("/api/discover", content=b"{", headers=headers).status_code, 422)
-        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * (32 * 1024))
+        chunks = (b'{"company":"Acme","roles":["recruiter"]}', b" " * MAX_DISCOVERY_BODY)
         response = self.client.post("/api/discover", content=iter(chunks), headers=headers)
         self.assertEqual(response.status_code, 413)
+
+    def test_account_discovery_accepts_escaped_unicode_at_the_people_limit(self):
+        discover_accounts = AsyncMock(return_value=[])
+        people = [{
+            "name": "😀" * 150,
+            "organization": "😀" * 150,
+            "info": "😀" * 500,
+        } for _ in range(20)]
+        payload = json.dumps({"people": people}).encode()
+        self.assertLess(len(payload), MAX_DISCOVERY_BODY)
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run,
+                                   discover_accounts=discover_accounts)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discovery-jobs", content=payload,
+                                   headers={"Content-Type": "application/json"})
+            self.assertEqual(response.status_code, 202)
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            self.assertEqual(self.wait_for_discovery(client, route, lambda job: job["state"] != "searching")["state"], "empty")
 
     def test_company_discovery_previews_and_starts_saved_matches(self):
         matches = [
@@ -489,6 +509,87 @@ class TestWeb(TestCase):
             self.assertEqual(job["state"], "ready")
             self.assertEqual(job["platform"], "all")
             self.assertEqual(job["profiles"][0]["platform"], "instagram")
+
+    def test_account_search_job_saves_grouped_matches_and_starts_saved_run(self):
+        matches = [
+            DiscoveredProfile("Todd", "Acme", "", "https://www.linkedin.com/in/todd/",
+                              "linkedin", "account:0", info="recruiter"),
+            DiscoveredProfile("Todd", "Acme", "", TODD_URL, "instagram", "account:0", info="recruiter"),
+            DiscoveredProfile("Amber", "", "", "https://x.com/amber/", "twitter", "account:1"),
+        ]
+        discover_accounts = AsyncMock(return_value=matches)
+
+        async def execute(path, options, stop, on_status, live, *, discovered):
+            self.assertFalse(path.exists())
+            self.assertIsNotNone(options.account_search)
+            for profile in discovered:
+                on_status(ProfileStatus(Person(profile.name, profile.organization), "sent_request",
+                                        profile.url, profile.platform))
+            return RunResult(tuple(profile.url for profile in discovered))
+
+        runner = AsyncMock(side_effect=execute)
+        fields = {
+            "people": [
+                {"name": "Todd", "organization": "Acme", "info": "recruiter"},
+                {"name": "Amber"},
+            ],
+            "platform": "all",
+        }
+        with TestClient(create_app(self.directory, password="test-only", execute=runner,
+                                   discover_accounts=discover_accounts)) as client:
+            self.assertEqual(client.post("/api/discovery-jobs", json=fields).status_code, 401)
+            client.post("/login", data={"password": "test-only"})
+            for invalid in (
+                {"people": []},
+                {"people": [{"organization": "Acme"}]},
+                {"people": [{"name": "Todd"}], "platform": "bad"},
+            ):
+                self.assertEqual(client.post("/api/discovery-jobs", json=invalid).status_code, 422)
+            response = client.post("/api/discovery-jobs", json=fields)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()["kind"], "accounts")
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            job = self.wait_for_discovery(client, route, lambda item: item["state"] == "ready")
+            query = discover_accounts.await_args.args[0]
+            self.assertEqual(query, AccountSearch(
+                (AccountPerson("Todd", "Acme", "recruiter"), AccountPerson("Amber")), "all",
+            ))
+            self.assertEqual(len(job["profiles"]), 3)
+            run = job["run"]
+            self.assertEqual(run["people"], 2)
+            self.assertEqual(run["options"]["platform"], "all")
+            self.assertIsNone(run["options"]["company_search"])
+            self.assertEqual(run["options"]["account_search"]["people"][0]["organization"], "Acme")
+            sheet = client.get(f"/api/runs/{run['id']}/results.xlsx")
+            self.assertEqual(sheet.status_code, 200)
+            rows = list(load_workbook(io.BytesIO(sheet.content)).active.values)
+            self.assertEqual(rows[0], ("Name", "Organization", "Info", "Platform", "URL", "Status"))
+            self.assertEqual(rows[1][:3], ("Todd", "Acme", "recruiter"))
+
+            with client.websocket_connect(f"/ws/{run['id']}", headers=ORIGIN) as socket:
+                self.assertEqual(client.post(f"/api/runs/{run['id']}/start").status_code, 202)
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "finished":
+                    pass
+                self.assertEqual(event["run"]["completed"], 3)
+            csv_text = client.get(f"/api/runs/{run['id']}/results.csv").text
+            self.assertIn(f"Todd,Acme,instagram,sent_request,{TODD_URL}", csv_text)
+            self.assertIn("Amber,,twitter,sent_request,https://x.com/amber/", csv_text)
+        self.assertEqual(runner.call_args.kwargs["discovered"], matches)
+
+    def test_account_search_job_reports_hatz_failure(self):
+        discover_accounts = AsyncMock(side_effect=HatzProfileMatchError(
+            "Account search incomplete: Hatz could not verify some candidates. Try again."
+        ))
+        with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run,
+                                   discover_accounts=discover_accounts)) as client:
+            client.post("/login", data={"password": "test-only"})
+            response = client.post("/api/discovery-jobs", json={"people": [{"name": "Todd"}]})
+            self.assertEqual(response.status_code, 202)
+            route = f"/api/discovery-jobs/{response.json()['id']}"
+            job = self.wait_for_discovery(client, route, lambda item: item["state"] != "searching")
+            self.assertEqual(job["state"], "failed")
+            self.assertEqual(job["error"], "Account search incomplete: Hatz could not verify some candidates. Try again.")
+            self.assertEqual(client.get("/api/runs").json()["runs"], [])
 
     def test_discovery_receipt_counts_linked_profiles_once_and_keeps_distinct_namesakes(self):
         first = DiscoveredProfile("Todd", "Acme", "Recruiter", "https://www.linkedin.com/in/todd/")
