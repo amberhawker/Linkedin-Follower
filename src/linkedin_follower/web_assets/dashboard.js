@@ -398,12 +398,11 @@ function sourceChanged() {
         if (source.value === 'workbook') {
             const item = lastRunSelection ? await listRuns(lastRunSelection.id) : await listRuns('');
             select(item ?? null);
-        } else {
-            const matches = discoverySource() === source.value;
+        } else if (discoverySource() === source.value) {
             select(null);
             history.value = '';
             history.title = '';
-            if (matches) showDiscovery(discovery);
+            showDiscovery(discovery);
         }
     });
 }

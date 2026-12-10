@@ -267,6 +267,72 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_switching_search_kinds_keeps_selected_run_live(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}};
+            const previous = {id: 'previous', state: 'running', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                fetch: async () => ({ok: true, json: async () => ({
+                    active: previous.state === 'running' ? previous.id : null,
+                    runs: [previous],
+                })}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                const live = connections[0];
+                assert.equal(get('history').value, previous.id);
+                vm.runInContext(`showDiscovery({id: 'job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(live.closed, undefined);
+                assert.equal(get('history').value, previous.id);
+                assert.equal(get('find-accounts').disabled, true);
+
+                previous.state = 'finished';
+                live.onmessage({data: JSON.stringify({type: 'run', run: previous, active: null})});
+                await flush();
+                assert.equal(get('find-accounts').disabled, false);
+                assert.equal(connections.length, 1);
+
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.equal(live.closed, true);
+                assert.equal(get('history').value, '');
+                assert.equal(get('run-state').textContent, 'No matches');
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dashboard_discovery_running_status(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');
