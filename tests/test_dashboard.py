@@ -205,10 +205,14 @@ class TestDashboard(TestCase):
                     ]}}};
             const requests = [];
             const bodies = [];
+            const connections = [];
             const context = vm.createContext({
                 document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
                 location: {href: 'http://localhost/', protocol: 'http:'},
-                WebSocket: class { close() {} },
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
                 FormData: class {
                     constructor(form) { this.form = form; }
                     get(key) { return this.form.values?.[key]; }
@@ -263,6 +267,20 @@ class TestDashboard(TestCase):
                 assert.equal(get('discovery-start-note').hidden, false);
                 assert.equal(get('export-sheet').hidden, false);
                 assert.equal(get('export-sheet').href, '/api/runs/accounts/results.xlsx');
+
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'run', run: accountRun, active: null})});
+                assert.equal(get('start').disabled, false);
+                vm.runInContext(`showDiscovery({id: 'company-job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+                get('source').value = 'workbook';
+                get('source').change();
+                await flush();
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'run', run: accountRun, active: null})});
+                assert.equal(get('start').disabled, true);
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(get('start').disabled, false);
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
