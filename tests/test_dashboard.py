@@ -443,3 +443,76 @@ class TestDashboard(TestCase):
             })().catch(error => { console.error(error); process.exitCode = 1; });
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_websocket_reconnects_until_the_dashboard_returns(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {}, prepend() {},
+                querySelectorAll: () => [], getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            const item = {id: 'run', state: 'running', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const timers = [];
+            let failures = 0;
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    static OPEN = 1;
+                    constructor() { connections.push(this); this.readyState = 1; }
+                    close() { this.closed = true; this.readyState = 3; }
+                    send() {}
+                },
+                setTimeout(callback) { timers.push(callback); return timers.length; },
+                clearTimeout() {}, setInterval() { return 1; }, clearInterval() {},
+                fetch: async path => {
+                    assert.equal(path, '/api/runs');
+                    if (failures) {
+                        failures--;
+                        throw new Error('network down');
+                    }
+                    return {ok: true, json: async () => ({active: item.id, multi_user: false, runs: [item]})};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                assert.equal(connections.length, 1);
+                failures = 2;
+                connections[0].onclose();
+                assert.equal(get('mode').textContent, 'Reconnecting…');
+                assert.equal(get('placeholder').textContent, 'Connection lost. Reconnecting…');
+                assert.equal(timers.length, 1);
+
+                await timers.shift()();
+                await flush();
+                assert.equal(connections.length, 1);
+                assert.equal(timers.length, 1);
+
+                await timers.shift()();
+                await flush();
+                assert.equal(connections.length, 1);
+                assert.equal(timers.length, 1);
+
+                await timers.shift()();
+                await flush();
+                assert.equal(connections.length, 2);
+                assert.equal(get('mode').textContent, 'View only');
+                assert.notEqual(get('placeholder').textContent, 'Connection lost. Reconnecting…');
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
