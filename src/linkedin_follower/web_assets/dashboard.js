@@ -507,6 +507,7 @@ companySearch.addEventListener('submit', event => {
 });
 
 function accountLine(person) {
+    if (!person.organization && !person.info && person.name.includes(',')) return `${person.name} |`;
     const parts = [person.name];
     if (person.organization || person.info) {
         parts.push(person.organization || '');
