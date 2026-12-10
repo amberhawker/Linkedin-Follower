@@ -194,13 +194,14 @@ class TestDashboard(TestCase):
             accountForm.elements = {platform: {value: 'all'}, people: {value: ''}};
             accountForm.values = {
                 platform: 'all',
-                people: ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics'].join(String.fromCharCode(10)),
+                people: ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics', 'Smith, Jane |'].join(String.fromCharCode(10)),
             };
             const accountRun = {id: 'accounts', state: 'ready', people: 2, completed: 0, stopped_platforms: [],
                 options: {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
                     stop_column: 'Data Confidence', account_search: {platform: 'all', people: [
                         {name: 'Todd', organization: 'Acme', info: 'recruiter'},
                         {name: 'Amber', organization: 'Example', info: ''},
+                        {name: 'Smith, Jane', organization: '', info: ''},
                     ]}}};
             const requests = [];
             const bodies = [];
@@ -233,6 +234,7 @@ class TestDashboard(TestCase):
                     people: [
                         {name: 'Todd', organization: 'Acme', info: 'recruiter, Toronto'},
                         {name: 'Amber', organization: 'Example', info: 'devrel, robotics'},
+                        {name: 'Smith, Jane', organization: '', info: ''},
                     ],
                     platform: 'all',
                 });
@@ -252,7 +254,7 @@ class TestDashboard(TestCase):
                 await flush();
                 assert.equal(get('source').value, 'accounts');
                 assert.equal(accountForm.elements.people.value,
-                    ['Todd | Acme | recruiter', 'Amber | Example'].join(String.fromCharCode(10)));
+                    ['Todd | Acme | recruiter', 'Amber | Example', 'Smith, Jane |'].join(String.fromCharCode(10)));
                 assert.equal(get('discovery-start-note').hidden, false);
                 assert.equal(get('export-sheet').hidden, false);
                 assert.equal(get('export-sheet').href, '/api/runs/accounts/results.xlsx');
