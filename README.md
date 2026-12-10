@@ -67,6 +67,17 @@ In the dashboard I switch **Input** to **People search**, choose a search platfo
 
 **Find all** (CLI: `--find-all` instead of `--limit`) removes the people limit. For each company/role query, it checks public search pages until results repeat or run out (up to 50 pages per provider). Brave gets one pass per role query: with an API key, it can fetch up to 10 pages of 20 results; without a key, it uses one public Brave page. If the pass returns results, that query stops there. If Brave returns nothing or fails before returning results, the search tries the next configured provider. Looking up a matched person on other platforms still uses the normal smaller search. This finds available matches, not everyone at the company.
 
+## Find someone's accounts
+
+This one is experimental. In the dashboard I switch **Input** to **Account search**, keep the platform on **All** or choose one, and enter one person per line:
+
+```text
+Todd Chavez | Acme | based in Toronto
+Amber Smith
+```
+
+The parts are `name | company | info`. Company and info are optional; commas also work for simple lines, but pipes are safer when the info has commas. Hatz uses them as evidence while checking public search snippets, so common names can still miss or need more detail. I review **Profiles** before hitting **Start run** or **Export Excel (.xlsx)**.
+
 ## Run it from another computer
 
 I put a long, unique `WEB_PASSWORD` in `.env` on the machine running Chrome, then run `python run.py serve` and open `http://127.0.0.1:8765`.

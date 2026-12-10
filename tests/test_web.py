@@ -482,11 +482,13 @@ class TestWeb(TestCase):
         with TestClient(create_app(self.directory, password="test-only", execute=self.fake_run, discover=discover)) as client:
             client.post("/login", data={"password": "test-only"})
             page = client.get("/").text
+            self.assertEqual(page.count('<option value="all" selected>All</option>'), 1)
             self.assertEqual(page.count('<option value="all">All</option>'), 2)
             self.assertEqual(page.count('<option value="linkedin" selected>LinkedIn</option>'), 2)
-            self.assertEqual(page.count('<option value="instagram">Instagram</option>'), 2)
-            self.assertEqual(page.count('<option value="twitter">Twitter</option>'), 2)
-            self.assertEqual(page.count('<option value="facebook">Facebook</option>'), 2)
+            self.assertEqual(page.count('<option value="instagram">Instagram</option>'), 3)
+            self.assertEqual(page.count('<option value="twitter">Twitter</option>'), 3)
+            self.assertEqual(page.count('<option value="facebook">Facebook</option>'), 3)
+            self.assertIn('id="account-search"', page)
             upload = client.post("/api/runs?platform=all", content=self.workbook())
             self.assertEqual(upload.status_code, 201)
             self.assertEqual(upload.json()["options"]["platform"], "all")
