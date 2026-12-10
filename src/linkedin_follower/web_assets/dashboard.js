@@ -126,6 +126,7 @@ function render() {
         }
     }
     for (const input of Object.values(accountSearch.elements ?? {})) {
+        if (input === byId('find-accounts')) continue;
         if (input && typeof input === 'object' && 'value' in input) input.disabled = finding;
     }
     byId('run-code').textContent = run ? `Run ${run.id.slice(0, 4)}` : 'Run —';
