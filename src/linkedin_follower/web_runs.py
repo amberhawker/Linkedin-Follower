@@ -10,6 +10,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from linkedin_follower.Enrich import Enrichinator, read_people
+from linkedin_follower.account_search import discover_account_profiles
 from linkedin_follower.browser_driver import BrowserDriver
 from linkedin_follower.discovery import DiscoveredProfile, discover_profiles
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError
@@ -33,6 +34,7 @@ class RunOptions:
     skip_columns: list[str]
     stop_column: str
     company_search: dict | None = None
+    account_search: dict | None = None
 
 
 def validate_workbook(path, options):
@@ -234,7 +236,7 @@ class RunManager:
         token = sink.set(lambda message: loop.call_soon_threadsafe(add_verbose, message))
         try:
             kwargs = {}
-            if options.company_search is not None:
+            if options.company_search is not None or options.account_search is not None:
                 kwargs["discovered"] = [
                     DiscoveredProfile(**event["profile"]) for event in self.store.events(run_id)
                     if event["type"] == "discovered"
@@ -300,6 +302,14 @@ async def real_discovery(options, **kwargs):
     adapter = hatz_adapter()
     try:
         return await asyncio.to_thread(discover_profiles, SearchScraper(), adapter, options, **kwargs)
+    finally:
+        await adapter.aclose()
+
+
+async def real_account_discovery(options, **kwargs):
+    adapter = hatz_adapter()
+    try:
+        return await discover_account_profiles(adapter, options, **kwargs)
     finally:
         await adapter.aclose()
 
