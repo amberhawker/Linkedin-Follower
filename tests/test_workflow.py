@@ -16,6 +16,7 @@ from linkedin_follower.cli import main, parse_args
 from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.hatz import HatzTransientProfileMatchError
 from linkedin_follower.platforms import FACEBOOK, INSTAGRAM, LINKEDIN, TWITTER
+from linkedin_follower.platforms.base import STAGEHAND_OPERATION_TIMEOUT_MS
 from linkedin_follower.platforms.facebook import RelationshipStatus
 from linkedin_follower.platforms.instagram import FollowStatus
 from linkedin_follower.platforms.linkedin import ConnectionStatus
@@ -65,6 +66,29 @@ class TestChromeStartup(IsolatedAsyncioTestCase):
         browser.close.assert_awaited_once()
         stagehand.close.assert_awaited_once()
         self.assertTrue(any("Stagehand ready" in line for line in logs.output))
+
+    async def test_stagehand_close_timeout_still_closes_the_browser(self):
+        profile = Path(self.enterContext(TemporaryDirectory()))
+        browser = SimpleNamespace(close=AsyncMock())
+
+        async def hang_close():
+            await asyncio.Event().wait()
+
+        stagehand = SimpleNamespace(close=hang_close)
+        with patch.dict(os.environ, {"CHROME_START_TIMEOUT": "181"}), \
+             patch("linkedin_follower.setup.STAGEHAND_CLOSE_TIMEOUT_SECONDS", 0.01), \
+             patch("linkedin_follower.setup._find_chrome_path", return_value="chrome"), \
+             patch("linkedin_follower.setup.asyncio.create_subprocess_exec", AsyncMock(return_value=Mock())), \
+             patch("linkedin_follower.setup._wait_for_chrome", AsyncMock()), \
+             patch("linkedin_follower.setup._close_chrome_process", AsyncMock()) as close_process, \
+             patch("linkedin_follower.setup.local_browser.connect", AsyncMock(return_value=browser)), \
+             patch("linkedin_follower.setup.Stagehand.create", AsyncMock(return_value=stagehand)):
+            with self.assertLogs("linkedin_follower.setup", level="WARNING") as logs:
+                async with chrome_session(profile):
+                    pass
+        browser.close.assert_awaited_once()
+        close_process.assert_awaited_once()
+        self.assertTrue(any("Stagehand close timed out" in line for line in logs.output))
 
     async def test_two_timeouts_report_the_startup_phase(self):
         path = Path(self.enterContext(TemporaryDirectory()))
@@ -665,6 +689,31 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             self.assertEqual(await BrowserSession(stagehand, page).process(TODD), "already_connected_or_pending")
         stagehand.act.assert_not_awaited()
 
+    async def test_profile_inference_and_actions_use_timeouts(self):
+        page, stagehand = AsyncMock(), AsyncMock()
+        page.url.return_value = TODD
+        stagehand.extract.side_effect = [
+            Mock(data=ConnectionStatus(is_connected_or_pending=False, hit_limit=False)),
+            Mock(data=ConnectionStatus(is_connected_or_pending=True, hit_limit=False)),
+        ]
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            self.assertEqual(await BrowserSession(stagehand, page).process(TODD), "sent_request")
+        stagehand.act.assert_awaited_once_with(
+            LINKEDIN.action_instruction, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
+        )
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in stagehand.extract.await_args_list],
+            [STAGEHAND_OPERATION_TIMEOUT_MS] * 2,
+        )
+
+    async def test_stagehand_timeout_marks_the_profile_failed(self):
+        page, stagehand = AsyncMock(), AsyncMock()
+        page.url.return_value = TODD
+        stagehand.extract.side_effect = TimeoutError
+        with patch("linkedin_follower.browser_driver.asyncio.sleep", new_callable=AsyncMock):
+            self.assertEqual(await BrowserSession(stagehand, page).process(TODD), "failed")
+        stagehand.act.assert_not_awaited()
+
     async def test_instagram_login_requires_session_and_rejects_checkpoint(self):
         page, context = AsyncMock(), AsyncMock()
         page.url.return_value = INSTAGRAM.login_url
@@ -728,21 +777,23 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                                      expected)
                 self.assertEqual(stagehand.act.await_count, actions)
                 if actions:
-                    stagehand.act.assert_awaited_once_with(INSTAGRAM.action_instruction, page=page)
+                    stagehand.act.assert_awaited_once_with(
+                        INSTAGRAM.action_instruction, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
+                    )
 
     async def test_instagram_follows_back(self):
         page, stagehand = AsyncMock(), AsyncMock()
         page.url.return_value = INSTAGRAM_TODD
         label = "Follow Back"
 
-        async def extract(instruction, schema, *, page):
+        async def extract(instruction, schema, *, page, timeout):
             description = schema.model_fields["state"].description
             state = "following" if label == "Following" else (
                 "not_following" if '"Follow Back"' in description else "unknown"
             )
             return Mock(data=schema(state=state))
 
-        async def act(instruction, *, page):
+        async def act(instruction, *, page, timeout):
             nonlocal label
             self.assertIn('"Follow Back"', instruction)
             label = "Following"
@@ -775,7 +826,9 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                     self.assertEqual(await BrowserSession(stagehand, page, TWITTER).process(TWITTER_TODD), expected)
                 self.assertEqual(stagehand.act.await_count, actions)
                 if actions:
-                    stagehand.act.assert_awaited_once_with(TWITTER.action_instruction, page=page)
+                    stagehand.act.assert_awaited_once_with(
+                        TWITTER.action_instruction, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
+                    )
 
     async def test_facebook_relationship_outcomes(self):
         cases = [
@@ -802,7 +855,9 @@ class TestWorkflow(IsolatedAsyncioTestCase):
                     self.assertEqual(await BrowserSession(stagehand, page, FACEBOOK).process(FACEBOOK_TODD), expected)
                 self.assertEqual(stagehand.act.await_count, actions)
                 if actions == 1:
-                    stagehand.act.assert_awaited_once_with(FACEBOOK.action_instruction, page=page)
+                    stagehand.act.assert_awaited_once_with(
+                        FACEBOOK.action_instruction, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
+                    )
 
     async def test_facebook_numeric_profile_initial_redirect_to_username_is_accepted(self):
         page = AsyncMock()

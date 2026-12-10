@@ -23,6 +23,8 @@ from linkedin_follower.state import RunState
 
 logger = logging.getLogger(__name__)
 
+STAGEHAND_CLOSE_TIMEOUT_SECONDS = 10
+
 
 class LoginRequiredError(RuntimeError):
     pass
@@ -76,6 +78,14 @@ async def stop_stderr_reader(reader):
     await asyncio.gather(reader, return_exceptions=True)
 
 
+async def close_stagehand(stagehand):
+    try:
+        async with asyncio.timeout(STAGEHAND_CLOSE_TIMEOUT_SECONDS):
+            await stagehand.close()
+    except TimeoutError:
+        logger.warning("Stagehand close timed out; continuing browser shutdown.")
+
+
 def startup_log(message, *args):
     logger.info(message, *args)
     debug(message, *args)
@@ -118,7 +128,7 @@ async def chrome_session(profile_dir, chrome_path=None, *, headless=False, model
                     phase = "Stagehand initialization"
                     phase_started = monotonic()
                     stagehand = await Stagehand.create(browser=browser, model=model)
-                    stack.push_async_callback(stagehand.close)
+                    stack.push_async_callback(close_stagehand, stagehand)
                     startup_log("Stagehand ready in %.2fs.", monotonic() - phase_started)
             except TimeoutError as exc:
                 if attempt == 2:

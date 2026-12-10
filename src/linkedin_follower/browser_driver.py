@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from linkedin_follower.platforms import LINKEDIN, Platform
+from linkedin_follower.platforms.base import STAGEHAND_OPERATION_TIMEOUT_MS
 from linkedin_follower.setup import LoginRequiredError, chrome_session, ensure_login, initial_page
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,9 @@ class BrowserSession:
                 return outcome
 
             for _ in range(self.platform.action_attempts):
-                await self.stagehand.act(self.platform.action_instruction, page=self.page)
+                await self.stagehand.act(
+                    self.platform.action_instruction, page=self.page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
+                )
                 await asyncio.sleep(2)
                 redirect_outcome, _ = await self._check_redirect(url)
                 if redirect_outcome:

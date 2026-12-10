@@ -4,7 +4,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
-from linkedin_follower.platforms.base import Platform
+from linkedin_follower.platforms.base import Platform, STAGEHAND_OPERATION_TIMEOUT_MS
 
 HOSTS = {"instagram.com", "www.instagram.com"}
 NON_PROFILE_PATHS = {
@@ -89,7 +89,7 @@ restriction ("Action Blocked" or "Try again later"), do nothing. Do not dismiss 
     async def read_outcome(self, stagehand, page, *, after_action: bool) -> str | None:
         result = await stagehand.extract(
             FOLLOW_STATUS_INSTRUCTION,
-            FollowStatus, page=page,
+            FollowStatus, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
         )
         state = result.data.state
         if state == "following":

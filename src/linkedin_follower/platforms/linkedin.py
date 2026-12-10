@@ -3,7 +3,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
-from linkedin_follower.platforms.base import Platform
+from linkedin_follower.platforms.base import Platform, STAGEHAND_OPERATION_TIMEOUT_MS
 
 
 class ConnectionStatus(BaseModel):
@@ -70,7 +70,7 @@ Do not click "Follow", "Message", or "Endorse".
     async def read_outcome(self, stagehand, page, *, after_action: bool) -> str | None:
         result = await stagehand.extract(
             "Determine the connection status of this profile right now.",
-            ConnectionStatus, page=page,
+            ConnectionStatus, page=page, timeout=STAGEHAND_OPERATION_TIMEOUT_MS,
         )
         if result.data.hit_limit:
             return "blocked"
