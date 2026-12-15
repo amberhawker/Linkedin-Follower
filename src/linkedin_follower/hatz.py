@@ -83,16 +83,6 @@ def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> boo
     return bool(words & text_words)
 
 
-def _candidate_has_company_support(candidate: dict, company: str) -> bool:
-    company_phrase = _normalized_evidence_text(company)
-    if len(company_phrase) < 2:
-        return False
-    text = _normalized_evidence_text(" ".join(
-        str(candidate.get(key) or "") for key in ("title", "body")
-    ))
-    return _contains_normalized_phrase(text, company_phrase)
-
-
 def merge_candidate_evidence(existing: dict, candidate: dict) -> dict:
     merged = dict(existing)
     for key in ("title", "body"):
