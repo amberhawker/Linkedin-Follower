@@ -77,6 +77,13 @@ def merge_candidate_evidence(existing: dict, candidate: dict) -> dict:
             if text and text not in values:
                 values.append(text)
         merged[key] = "\n".join(values)
+    aliases = []
+    for value in (*existing.get("aliases", []), existing.get("href"), candidate.get("href")):
+        url = str(value or "").strip()
+        if url and url != merged.get("href") and url not in aliases:
+            aliases.append(url)
+    if aliases:
+        merged["aliases"] = aliases
     return merged
 
 
@@ -97,7 +104,9 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
     if not normalized_name:
         return False
     text = _normalized_evidence_text(" ".join(
-        str(candidate.get(key) or "") for key in ("title", "body", "href")
+        str(value or "") for value in (
+            candidate.get("title"), candidate.get("body"), candidate.get("href"), *candidate.get("aliases", []),
+        )
     ))
     if _contains_normalized_phrase(text, normalized_name):
         return True

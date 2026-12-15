@@ -6,7 +6,7 @@ from linkedin_follower.account_search import (
 )
 from linkedin_follower.discovery import DiscoveredProfile
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
-from linkedin_follower.platforms import INSTAGRAM, LINKEDIN, PLATFORMS
+from linkedin_follower.platforms import FACEBOOK, INSTAGRAM, LINKEDIN, PLATFORMS
 
 TODD_LINKEDIN = "https://www.linkedin.com/in/todd/"
 TODD_INSTAGRAM = "https://www.instagram.com/todd/"
@@ -150,6 +150,19 @@ class TestAccountLookup(TestCase):
         hatz._profile_match = Mock(return_value=linkedin)
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), linkedin)
+
+
+    def test_identity_match_preserves_name_evidence_from_profile_aliases(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        numeric = "https://www.facebook.com/profile.php?id=123"
+        candidates = [
+            {"href": numeric, "title": "Facebook profile", "body": "Engineer at Acme"},
+            {"href": "https://www.facebook.com/people/John-Smith/123", "title": "Facebook profile", "body": "Engineer"},
+        ]
+        person = AccountPerson("John Smith", "Acme")
+        hatz._profile_match = Mock(return_value=numeric)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=FACEBOOK), numeric)
 
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
