@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 
-from linkedin_follower.discovery import DiscoveredProfile
+from linkedin_follower.discovery import DiscoveredProfile, iter_person_profile_batches
 from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError
 from linkedin_follower.platforms import ALL_PLATFORMS, platform_choices, search_platforms
 from linkedin_follower.run_debug import debug
@@ -61,10 +61,9 @@ class AccountLookup:
 
 
 def find_account_profile(search, hatz, platform, person: AccountPerson, stopped) -> AccountLookup:
-    query = platform.search_query(person.name, person.context)
     searched = rejected = 0
     incomplete = False
-    for candidates in search.iter_profile_batches(query, stopped, platform=platform):
+    for _, candidates in iter_person_profile_batches(search, platform, person.name, person.context, stopped):
         if stopped():
             break
         try:

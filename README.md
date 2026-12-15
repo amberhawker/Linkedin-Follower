@@ -35,6 +35,8 @@ LinkedIn is the default. `--platform` (or `FOLLOWER_PLATFORM` in `.env`) only pi
 
 The default order is Yahoo, Brave, then DuckDuckGo. If I set `BRAVE_SEARCH_API_KEY` in `.env`, Follower uses the [Brave Web Search API](https://api-dashboard.search.brave.com/) for the Brave step instead of public Brave, without changing the order.
 
+For workbook lookups, missing employer info is normal on social profiles. Follower searches with the workbook organization first, then retries with just the name. Hatz can use any corroborating detail. Follower accepts a match only when exactly one candidate visibly corroborates a supplied detail; it skips names with no independent evidence or ambiguous common names rather than guess. The stricter company/role check still applies when discovering people at a company in the first place.
+
 ## Login and saved progress
 
 Sign into Chrome when the app asks; it checks a platform only when there's something to open there. It waits for login on the selected platform in headed mode, but skips cached items on other platforms if you're signed out there. A login wall or an action limit stops that platform, not the rest of the run.

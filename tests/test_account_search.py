@@ -74,7 +74,10 @@ class TestAccountLookup(TestCase):
 
     def test_choose_account_profile_uses_the_same_strict_url_extraction(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
-        candidates = [{"href": TODD_LINKEDIN}, {"href": AMBER_LINKEDIN}]
+        candidates = [
+            {"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd, recruiter at Acme"},
+            {"href": AMBER_LINKEDIN, "title": "Amber | LinkedIn", "body": "Amber is on LinkedIn"},
+        ]
         person = AccountPerson("Todd", "Acme", "recruiter")
         for answer, expected in (
             (TODD_LINKEDIN, TODD_LINKEDIN),
@@ -85,8 +88,51 @@ class TestAccountLookup(TestCase):
             with self.subTest(answer=answer):
                 hatz._profile_match = Mock(return_value=answer)
                 self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), expected)
-        self.assertIn("supporting evidence", hatz._profile_match.call_args.args[0])
+        prompt = hatz._profile_match.call_args.args[0]
+        self.assertIn("supporting evidence, not required fields", prompt)
+        self.assertIn("Personal social profiles often omit employer", prompt)
+        self.assertIn("multiple plausible candidates", prompt)
         self.assertIn('"company": "Acme"', hatz._profile_match.call_args.args[1])
+
+
+    def test_identity_match_requires_visible_supporting_evidence(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd is on LinkedIn"}]
+        person = AccountPerson("Todd", "Acme", "recruiter")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
+
+        candidates[0]["body"] = "Todd, recruiter at Acme"
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
+
+        candidates.append({
+            "href": "https://www.linkedin.com/in/todd-two/",
+            "title": "Todd | LinkedIn",
+            "body": "Todd, recruiter in Toronto",
+        })
+        self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
+
+    def test_find_account_profile_falls_back_to_a_name_only_query(self):
+        person = AccountPerson("Amber Hawker", "Cognition", "developer relations")
+        contextual = INSTAGRAM.search_query(person.name, person.context)
+        bare = INSTAGRAM.search_query(person.name, "").strip()
+        search = Mock()
+
+        def batches(query, stop_check=None, *, platform, **kwargs):
+            return [[{"href": TODD_INSTAGRAM}]] if query == bare else []
+
+        search.iter_profile_batches.side_effect = batches
+        hatz = Mock()
+        hatz.choose_account_profile.return_value = TODD_INSTAGRAM
+
+        lookup = find_account_profile(search, hatz, INSTAGRAM, person, lambda: False)
+
+        self.assertEqual(lookup.url, TODD_INSTAGRAM)
+        self.assertEqual(
+            [call.args[0] for call in search.iter_profile_batches.call_args_list],
+            [contextual, bare],
+        )
 
 
 class TestDiscoverAccountProfiles(IsolatedAsyncioTestCase):

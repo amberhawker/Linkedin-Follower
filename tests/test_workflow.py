@@ -410,7 +410,15 @@ class TestWorkflow(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory:
             runner = self.runner(directory, AsyncMock(return_value="sent_request"),
                                  [Person("First", "Sales"), Person("Amber", "Sales")])
-            runner.engine.iter_profile_batches.side_effect = [[[{"href": TODD}]], [[{"href": AMBER}]]]
+
+            def batches(query, stop_check=None, *, platform, **kwargs):
+                if query == LINKEDIN.search_query("First", "Sales"):
+                    return [[{"href": TODD}]]
+                if query == LINKEDIN.search_query("Amber", "Sales"):
+                    return [[{"href": AMBER}]]
+                return []
+
+            runner.engine.iter_profile_batches.side_effect = batches
             runner.hatz.chud_ai.side_effect = [HatzTransientProfileMatchError("ReadTimeout"), AMBER]
             diagnostics, statuses = [], []
             token = sink.set(diagnostics.append)
@@ -702,9 +710,11 @@ class TestWorkflow(IsolatedAsyncioTestCase):
             calls = runner.engine.iter_profile_batches.call_args_list
             self.assertEqual([call.args[0] for call in calls], [
                 INSTAGRAM.search_query("Todd", "Data Ops"),
+                INSTAGRAM.search_query("Todd", "").strip(),
                 INSTAGRAM.search_query("Amber", "Sales"),
+                INSTAGRAM.search_query("Amber", "").strip(),
             ])
-            self.assertEqual([call.kwargs["platform"] for call in calls], [INSTAGRAM, INSTAGRAM])
+            self.assertEqual([call.kwargs["platform"] for call in calls], [INSTAGRAM] * 4)
             self.open_platform.assert_not_awaited()
             process.assert_not_awaited()
 
