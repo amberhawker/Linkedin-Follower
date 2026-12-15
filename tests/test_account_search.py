@@ -140,6 +140,15 @@ class TestAccountLookup(TestCase):
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
 
+
+    def test_short_employer_names_count_as_exact_evidence(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]
+        person = AccountPerson("Todd", "EY")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
+
     def test_find_account_profile_falls_back_to_a_name_only_query(self):
         person = AccountPerson("Amber Hawker", "Cognition", "developer relations")
         contextual = INSTAGRAM.search_query(person.name, person.context)

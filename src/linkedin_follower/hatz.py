@@ -38,17 +38,21 @@ def _normalized_evidence_text(value: str) -> str:
 def _identity_evidence_terms(person_fields: dict) -> tuple[set[str], set[str]]:
     company = str(person_fields.get("company") or "")
     info = str(person_fields.get("info") or "")
-    phrases = {_normalized_evidence_text(company)}
+    company_phrase = _normalized_evidence_text(company)
+    phrases = {company_phrase} if len(company_phrase) >= 2 else set()
     phrases.update(
-        _normalized_evidence_text(part)
-        for part in re.split(r"[,;|\n.]", info)
+        phrase for part in re.split(r"[,;|\n.]", info)
+        if len(phrase := _normalized_evidence_text(part)) >= 3
     )
-    phrases = {phrase for phrase in phrases if len(phrase) >= 3}
     words = {
         word for word in _normalized_evidence_text(info).split()
         if len(word) >= 5 and word not in IDENTITY_EVIDENCE_STOPWORDS
     }
     return phrases, words
+
+
+def _contains_normalized_phrase(text: str, phrase: str) -> bool:
+    return bool(phrase) and bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
 
 
 def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> bool:
@@ -58,7 +62,7 @@ def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> boo
     text = _normalized_evidence_text(" ".join(
         str(candidate.get(key) or "") for key in ("title", "body")
     ))
-    if any(phrase and phrase in text for phrase in phrases):
+    if any(_contains_normalized_phrase(text, phrase) for phrase in phrases):
         return True
     text_words = set(text.split())
     return bool(words & text_words)
@@ -95,7 +99,7 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
     text = _normalized_evidence_text(" ".join(
         str(candidate.get(key) or "") for key in ("title", "body", "href")
     ))
-    if re.search(rf"(?<!\w){re.escape(normalized_name)}(?!\w)", text):
+    if _contains_normalized_phrase(text, normalized_name):
         return True
     compact_name = normalized_name.replace(" ", "")
     try:
