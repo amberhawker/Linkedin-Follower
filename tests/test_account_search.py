@@ -188,6 +188,20 @@ class TestAccountLookup(TestCase):
 
         self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
 
+
+    def test_exact_middle_name_takes_precedence_over_other_middle_names(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        correct = "https://www.linkedin.com/in/jane-marie-smith/"
+        other = "https://www.linkedin.com/in/jane-anne-smith/"
+        candidates = [
+            {"href": correct, "title": "Jane Marie Smith | LinkedIn", "body": "Jane Marie Smith at Acme"},
+            {"href": other, "title": "Jane Anne Smith | LinkedIn", "body": "Jane Anne Smith at Acme"},
+        ]
+        person = AccountPerson("Jane Marie Smith", "Acme")
+        hatz._profile_match = Mock(return_value=correct)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), correct)
+
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]

@@ -113,23 +113,14 @@ def merge_identity_candidates(search_results: List, platform: Platform) -> List:
     return list(merged.values())
 
 
-def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
-    normalized_name = _normalized_evidence_text(person_name)
-    if not normalized_name:
-        return False
-    texts = [
+def _candidate_name_texts(candidate: dict) -> list[str]:
+    return [
         _normalized_evidence_text(str(value or ""))
         for value in (candidate.get("title"), candidate.get("body"), candidate.get("href"), *candidate.get("aliases", []))
     ]
-    if any(_contains_normalized_phrase(text, normalized_name) for text in texts):
-        return True
-    parts = normalized_name.split()
-    if len(parts) >= 2:
-        first, last = (re.escape(part) for part in (parts[0], parts[-1]))
-        pattern = rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)"
-        if any(re.search(pattern, text) for text in texts):
-            return True
-    compact_name = normalized_name.replace(" ", "")
+
+
+def _candidate_compact_username_segments(candidate: dict) -> set[str]:
     segments = set()
     for url in (candidate.get("href"), *candidate.get("aliases", [])):
         try:
@@ -140,7 +131,30 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
             _normalized_evidence_text(segment).replace(" ", "")
             for segment in path.split("/") if segment.strip()
         )
-    return compact_name in segments
+    return segments
+
+
+def _candidate_matches_exact_person_name(candidate: dict, person_name: str) -> bool:
+    normalized_name = _normalized_evidence_text(person_name)
+    if not normalized_name:
+        return False
+    if any(_contains_normalized_phrase(text, normalized_name) for text in _candidate_name_texts(candidate)):
+        return True
+    return normalized_name.replace(" ", "") in _candidate_compact_username_segments(candidate)
+
+
+def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
+    normalized_name = _normalized_evidence_text(person_name)
+    if not normalized_name:
+        return False
+    if _candidate_matches_exact_person_name(candidate, person_name):
+        return True
+    parts = normalized_name.split()
+    if len(parts) < 2:
+        return False
+    first, last = (re.escape(part) for part in (parts[0], parts[-1]))
+    pattern = rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)"
+    return any(re.search(pattern, text) for text in _candidate_name_texts(candidate))
 
 
 class HatzProfileMatchError(RuntimeError):
@@ -408,10 +422,15 @@ class HatzAdapter:
              if platform.profile_url(candidate.get("href") or "") == chosen),
             None,
         )
-        name_matches = [
+        all_name_matches = [
             candidate for candidate in search_results
             if _candidate_matches_person_name(candidate, str(person_fields.get("name") or ""))
         ]
+        exact_name_matches = [
+            candidate for candidate in all_name_matches
+            if _candidate_matches_exact_person_name(candidate, str(person_fields.get("name") or ""))
+        ]
+        name_matches = exact_name_matches or all_name_matches
         company_supported = [
             candidate for candidate in name_matches
             if _candidate_has_company_support(candidate, str(person_fields.get("company") or ""))
