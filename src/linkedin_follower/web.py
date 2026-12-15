@@ -155,7 +155,7 @@ def dashboard(default_platform):
         <form id="account-search" hidden novalidate>
         <label>Search platform <select name="platform">{account_platforms}</select></label>
         <label>People <textarea name="people" rows="7" required aria-describedby="account-people-help"></textarea></label>
-        <p class="field-help" id="account-people-help">One person per line (up to {MAX_ACCOUNT_SEARCH_PEOPLE}): name | company (optional) | info (optional).</p>
+        <p class="field-help" id="account-people-help">One person per line (up to {MAX_ACCOUNT_SEARCH_PEOPLE}): name | company (optional) | info (optional). A name alone rarely has enough evidence.</p>
         </form>
         <div class="actions prepare-actions"><button class="primary" id="validate" form="setup">Validate workbook</button>
         <button class="primary" id="discover" form="company-search" hidden>Find people</button>

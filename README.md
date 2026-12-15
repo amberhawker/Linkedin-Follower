@@ -78,7 +78,7 @@ Todd Chavez | Acme | based in Toronto
 Amber Smith
 ```
 
-The parts are `name | company | info`. Company and info are optional; commas also work for simple lines, but pipes are safer when the info has commas. Hatz uses them as evidence while checking public search snippets, so common names can still miss or need more detail. I review **Profiles** before hitting **Start run** or **Export Excel (.xlsx)**.
+The parts are `name | company | info`. Company and info are optional; commas also work for simple lines, but pipes are safer when the info has commas. A name alone rarely has enough evidence, so add any detail I know. Follower accepts a match only when exactly one candidate visibly corroborates a supplied detail; otherwise it skips rather than guess. I review **Profiles** before hitting **Start run** or **Export Excel (.xlsx)**.
 
 ## Run it from another computer
 
