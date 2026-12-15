@@ -109,7 +109,7 @@ class TestAccountLookup(TestCase):
         candidates.append({
             "href": "https://www.linkedin.com/in/todd-two/",
             "title": "Todd | LinkedIn",
-            "body": "Todd, recruiter in Toronto",
+            "body": "Todd, recruiter at Acme",
         })
         self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
 
@@ -125,7 +125,8 @@ class TestAccountLookup(TestCase):
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
         prompt_results = hatz._profile_match.call_args.args[1]
-        self.assertEqual(prompt_results.count("https://www.linkedin.com/in/todd/"), 1)
+        self.assertIn("[1] Title:", prompt_results)
+        self.assertNotIn("[2] Title:", prompt_results)
         self.assertIn("Todd is on LinkedIn\nTodd, recruiter at Acme", prompt_results)
 
 
