@@ -113,6 +113,21 @@ class TestAccountLookup(TestCase):
         })
         self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
 
+
+    def test_identity_match_merges_duplicate_result_evidence(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [
+            {"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd is on LinkedIn"},
+            {"href": f"{TODD_LINKEDIN}?trk=search", "title": "Todd | LinkedIn", "body": "Todd, recruiter at Acme"},
+        ]
+        person = AccountPerson("Todd", "Acme", "recruiter")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
+        prompt_results = hatz._profile_match.call_args.args[1]
+        self.assertEqual(prompt_results.count("https://www.linkedin.com/in/todd/"), 1)
+        self.assertIn("Todd is on LinkedIn\nTodd, recruiter at Acme", prompt_results)
+
     def test_find_account_profile_falls_back_to_a_name_only_query(self):
         person = AccountPerson("Amber Hawker", "Cognition", "developer relations")
         contextual = INSTAGRAM.search_query(person.name, person.context)

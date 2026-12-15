@@ -63,6 +63,30 @@ def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> boo
     return bool(words & text_words)
 
 
+def merge_candidate_evidence(existing: dict, candidate: dict) -> dict:
+    merged = dict(existing)
+    for key in ("title", "body"):
+        values = []
+        for value in (existing.get(key), candidate.get(key)):
+            text = str(value or "").strip()
+            if text and text not in values:
+                values.append(text)
+        merged[key] = "\n".join(values)
+    return merged
+
+
+def merge_identity_candidates(search_results: List, platform: Platform) -> List:
+    merged = {}
+    for candidate in search_results:
+        href = candidate.get("href") or ""
+        key = platform.profile_url(href) or href
+        if key in merged:
+            merged[key] = merge_candidate_evidence(merged[key], candidate)
+        else:
+            merged[key] = dict(candidate)
+    return list(merged.values())
+
+
 class HatzProfileMatchError(RuntimeError):
     pass
 
@@ -288,6 +312,7 @@ class HatzAdapter:
         return out
 
     def _choose_identity_profile(self, search_results: List, person_fields: dict, platform: Platform) -> Optional[str]:
+        search_results = merge_identity_candidates(search_results, platform)
         candidates_text = ""
         for i, result in enumerate(search_results, start=1):
             title = result.get("title", "(no title)")
