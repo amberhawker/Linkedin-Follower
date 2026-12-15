@@ -2,6 +2,7 @@ import json
 import logging
 import re
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 import openai
 import requests as rq
@@ -85,6 +86,27 @@ def merge_identity_candidates(search_results: List, platform: Platform) -> List:
         else:
             merged[key] = dict(candidate)
     return list(merged.values())
+
+
+def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
+    normalized_name = _normalized_evidence_text(person_name)
+    if not normalized_name:
+        return False
+    text = _normalized_evidence_text(" ".join(
+        str(candidate.get(key) or "") for key in ("title", "body", "href")
+    ))
+    if re.search(rf"(?<!\w){re.escape(normalized_name)}(?!\w)", text):
+        return True
+    compact_name = normalized_name.replace(" ", "")
+    try:
+        path = urlsplit(str(candidate.get("href") or "")).path
+    except ValueError:
+        return False
+    segments = {
+        _normalized_evidence_text(segment).replace(" ", "")
+        for segment in path.split("/") if segment.strip()
+    }
+    return compact_name in segments
 
 
 class HatzProfileMatchError(RuntimeError):
@@ -350,7 +372,8 @@ class HatzAdapter:
         )
         supported = [
             candidate for candidate in search_results
-            if _candidate_has_identity_support(candidate, person_fields)
+            if _candidate_matches_person_name(candidate, str(person_fields.get("name") or ""))
+            and _candidate_has_identity_support(candidate, person_fields)
         ]
         if chosen_candidate is None or len(supported) != 1 or supported[0] is not chosen_candidate:
             return None
