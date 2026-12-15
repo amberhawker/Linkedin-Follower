@@ -158,13 +158,13 @@ class TestAccountLookup(TestCase):
         numeric = "https://www.facebook.com/profile.php?id=123"
         candidates = [
             {"href": numeric, "title": "Facebook profile", "body": "Engineer at Acme"},
-            {"href": "https://www.facebook.com/people/John-Smith/123", "title": "Facebook profile", "body": "Engineer"},
+            {"href": "https://www.facebook.com/people/johnsmith/123", "title": "Facebook profile", "body": "Engineer"},
         ]
         person = AccountPerson("John Smith", "Acme")
         hatz._profile_match = Mock(return_value=numeric)
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=FACEBOOK), numeric)
-        self.assertIn("https://www.facebook.com/people/John-Smith/123", hatz._profile_match.call_args.args[1])
+        self.assertIn("https://www.facebook.com/people/johnsmith/123", hatz._profile_match.call_args.args[1])
 
 
     def test_contradicted_namesakes_do_not_block_a_company_match(self):

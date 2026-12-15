@@ -130,14 +130,16 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
         if re.search(rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)", text):
             return True
     compact_name = normalized_name.replace(" ", "")
-    try:
-        path = urlsplit(str(candidate.get("href") or "")).path
-    except ValueError:
-        return False
-    segments = {
-        _normalized_evidence_text(segment).replace(" ", "")
-        for segment in path.split("/") if segment.strip()
-    }
+    segments = set()
+    for url in (candidate.get("href"), *candidate.get("aliases", [])):
+        try:
+            path = urlsplit(str(url or "")).path
+        except ValueError:
+            continue
+        segments.update(
+            _normalized_evidence_text(segment).replace(" ", "")
+            for segment in path.split("/") if segment.strip()
+        )
     return compact_name in segments
 
 
