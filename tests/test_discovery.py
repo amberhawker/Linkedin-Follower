@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, Mock, patch
 from requests import ConnectionError, HTTPError, ReadTimeout, Response
 
 from linkedin_follower.cli import main, parse_args
-from linkedin_follower.discovery import CompanySearch, DiscoveredProfile, discover_profiles, find_person_profile
+from linkedin_follower.discovery import (
+    CompanySearch, DiscoveredProfile, discover_profiles, find_person_profile, iter_person_profile_batches,
+)
 from linkedin_follower.hatz import HatzAdapter, HatzProfileMatchError, HatzTransientProfileMatchError
 from linkedin_follower.platforms import FACEBOOK, INSTAGRAM, LINKEDIN, PLATFORMS, TWITTER
 from linkedin_follower.run_debug import progress_sink, sink
@@ -462,6 +464,29 @@ class TestDiscovery(TestCase):
                 if reason:
                     self.assertEqual(messages, [f"Hatz · rejected {candidate['title']} · {TODD} · {reason}"])
                 self.assertIn("Do not include analysis, Markdown", hatz._profile_match.call_args.args[0])
+
+
+    def test_person_profile_batches_keep_prior_same_name_candidates(self):
+        first_todd = {"href": TODD, "title": "Todd | LinkedIn", "body": "Todd is on LinkedIn"}
+        other_todd = {
+            "href": "https://www.linkedin.com/in/todd-two/",
+            "title": "Todd | LinkedIn",
+            "body": "Todd is on LinkedIn",
+        }
+        changed_other = dict(other_todd, body="Todd, recruiter at Acme")
+        search = Mock()
+        contextual = LINKEDIN.search_query("Todd", "Acme")
+
+        def batches(query, stop_check=None, *, platform, **kwargs):
+            return [[first_todd, other_todd]] if query == contextual else [[first_todd, changed_other]]
+
+        search.iter_profile_batches.side_effect = batches
+
+        batches_out = list(iter_person_profile_batches(search, LINKEDIN, "Todd", "Acme", lambda: False))
+
+        self.assertEqual(len(batches_out), 2)
+        self.assertEqual([candidate["href"] for candidate in batches_out[1][1]], [TODD, other_todd["href"]])
+        self.assertIn("Todd is on LinkedIn\nTodd, recruiter at Acme", batches_out[1][1][1]["body"])
 
     def test_workbook_verifier_extracts_only_an_unambiguous_candidate_url(self):
         hatz = HatzAdapter.__new__(HatzAdapter)

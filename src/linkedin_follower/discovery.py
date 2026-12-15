@@ -3,7 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from time import monotonic
 
-from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError
+from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError, merge_candidate_evidence
 from linkedin_follower.platforms import ALL_PLATFORMS, LINKEDIN, platform_choices, search_platforms
 from linkedin_follower.run_debug import debug, progress_log
 
@@ -58,23 +58,25 @@ def person_search_queries(platform, name: str, context: str = "") -> tuple[str, 
 
 
 def iter_person_profile_batches(search, platform, name: str, context: str, stopped):
-    seen = set()
+    profiles = {}
+    seen_rows = set()
     for query in person_search_queries(platform, name, context):
         for candidates in search.iter_profile_batches(query, stopped, platform=platform):
-            fresh = []
+            changed = False
             for candidate in candidates:
                 href = candidate.get("href") or ""
-                key = (
-                    platform.profile_url(href) or href,
-                    candidate.get("title") or "",
-                    candidate.get("body") or "",
-                )
-                if key in seen:
+                key = platform.profile_url(href) or href
+                row_key = (key, candidate.get("title") or "", candidate.get("body") or "")
+                if row_key in seen_rows:
                     continue
-                seen.add(key)
-                fresh.append(candidate)
-            if fresh:
-                yield query, fresh
+                seen_rows.add(row_key)
+                changed = True
+                if key in profiles:
+                    profiles[key] = merge_candidate_evidence(profiles[key], candidate)
+                else:
+                    profiles[key] = dict(candidate)
+            if changed:
+                yield query, list(profiles.values())
 
 
 def find_person_profile(search, hatz, platform, name, organization, stopped):
