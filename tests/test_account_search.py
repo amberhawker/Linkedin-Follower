@@ -164,6 +164,19 @@ class TestAccountLookup(TestCase):
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=FACEBOOK), numeric)
 
+
+    def test_contradicted_namesakes_do_not_block_a_company_match(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        other_todd = "https://www.linkedin.com/in/todd-two/"
+        candidates = [
+            {"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd, recruiter at Acme"},
+            {"href": other_todd, "title": "Todd | LinkedIn", "body": "Todd, recruiter at OtherCo"},
+        ]
+        person = AccountPerson("Todd", "Acme", "recruiter")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
+
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]

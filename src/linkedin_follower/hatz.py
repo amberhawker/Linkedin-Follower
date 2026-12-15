@@ -72,6 +72,16 @@ def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> boo
     return bool(words & text_words)
 
 
+def _candidate_has_company_support(candidate: dict, company: str) -> bool:
+    company_phrase = _normalized_evidence_text(company)
+    if len(company_phrase) < 2:
+        return False
+    text = _normalized_evidence_text(" ".join(
+        str(candidate.get(key) or "") for key in ("title", "body")
+    ))
+    return _contains_normalized_phrase(text, company_phrase)
+
+
 def merge_candidate_evidence(existing: dict, candidate: dict) -> dict:
     merged = dict(existing)
     for key in ("title", "body"):
@@ -392,10 +402,17 @@ class HatzAdapter:
              if platform.profile_url(candidate.get("href") or "") == chosen),
             None,
         )
-        supported = [
+        name_matches = [
             candidate for candidate in search_results
             if _candidate_matches_person_name(candidate, str(person_fields.get("name") or ""))
-            and _candidate_has_identity_support(candidate, person_fields)
+        ]
+        company_supported = [
+            candidate for candidate in name_matches
+            if _candidate_has_company_support(candidate, str(person_fields.get("company") or ""))
+        ]
+        supported = company_supported if len(company_supported) == 1 else [
+            candidate for candidate in name_matches
+            if _candidate_has_identity_support(candidate, person_fields)
         ]
         if chosen_candidate is None or len(supported) != 1 or supported[0] is not chosen_candidate:
             return None
