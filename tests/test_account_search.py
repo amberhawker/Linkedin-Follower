@@ -202,6 +202,15 @@ class TestAccountLookup(TestCase):
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), correct)
 
+
+    def test_accented_name_does_not_match_a_longer_name(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD_LINKEDIN, "title": "Joséphine | LinkedIn", "body": "Joséphine at Acme"}]
+        person = AccountPerson("José", "Acme")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
+
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]

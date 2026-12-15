@@ -51,12 +51,23 @@ def _identity_evidence_terms(person_fields: dict) -> tuple[set[str], set[str]]:
     return phrases, words
 
 
+def _uses_unspaced_script(text: str) -> bool:
+    return any(
+        "\u3040" <= character <= "\u30ff"
+        or "\u3400" <= character <= "\u9fff"
+        or "\uac00" <= character <= "\ud7af"
+        for character in text
+    )
+
+
 def _contains_normalized_phrase(text: str, phrase: str) -> bool:
     if not phrase:
         return False
-    if not phrase.isascii():
+    if phrase.isascii():
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text))
+    if _uses_unspaced_script(phrase):
         return phrase in text
-    return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text))
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
 
 
 def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> bool:
