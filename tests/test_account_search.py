@@ -167,7 +167,7 @@ class TestAccountLookup(TestCase):
         self.assertIn("https://www.facebook.com/people/johnsmith/123", hatz._profile_match.call_args.args[1])
 
 
-    def test_contradicted_namesakes_do_not_block_a_company_match(self):
+    def test_equally_corroborated_namesakes_stay_ambiguous(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         other_todd = "https://www.linkedin.com/in/todd-two/"
         candidates = [
@@ -177,7 +177,7 @@ class TestAccountLookup(TestCase):
         person = AccountPerson("Todd", "Acme", "recruiter")
         hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
 
-        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
+        self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
 
 
     def test_identity_name_match_does_not_span_candidate_fields(self):

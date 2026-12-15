@@ -442,11 +442,7 @@ class HatzAdapter:
             if _candidate_matches_exact_person_name(candidate, str(person_fields.get("name") or ""))
         ]
         name_matches = exact_name_matches or all_name_matches
-        company_supported = [
-            candidate for candidate in name_matches
-            if _candidate_has_company_support(candidate, str(person_fields.get("company") or ""))
-        ]
-        supported = company_supported if len(company_supported) == 1 else [
+        supported = [
             candidate for candidate in name_matches
             if _candidate_has_identity_support(candidate, person_fields)
         ]
