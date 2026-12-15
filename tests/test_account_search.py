@@ -163,6 +163,7 @@ class TestAccountLookup(TestCase):
         hatz._profile_match = Mock(return_value=numeric)
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=FACEBOOK), numeric)
+        self.assertIn("https://www.facebook.com/people/John-Smith/123", hatz._profile_match.call_args.args[1])
 
 
     def test_contradicted_namesakes_do_not_block_a_company_match(self):

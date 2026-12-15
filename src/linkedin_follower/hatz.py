@@ -371,6 +371,9 @@ class HatzAdapter:
         for i, result in enumerate(search_results, start=1):
             title = result.get("title", "(no title)")
             url = result.get("href", "(no url)")
+            aliases = result.get("aliases") or []
+            if aliases:
+                url = f"{url} (aliases: {', '.join(aliases)})"
             snippet = result.get("body", "(no snippet)")
             candidates_text += f"\n[{i}] Title: {title}\n    URL: {url}\n    Snippet: {snippet}\n"
 
