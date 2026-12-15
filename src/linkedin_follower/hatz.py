@@ -52,7 +52,11 @@ def _identity_evidence_terms(person_fields: dict) -> tuple[set[str], set[str]]:
 
 
 def _contains_normalized_phrase(text: str, phrase: str) -> bool:
-    return bool(phrase) and bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+    if not phrase:
+        return False
+    if not phrase.isascii():
+        return phrase in text
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text))
 
 
 def _candidate_has_identity_support(candidate: dict, person_fields: dict) -> bool:
