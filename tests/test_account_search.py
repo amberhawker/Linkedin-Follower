@@ -141,6 +141,16 @@ class TestAccountLookup(TestCase):
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
 
 
+
+    def test_identity_name_match_allows_middle_names(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        linkedin = "https://www.linkedin.com/in/jmsmith/"
+        candidates = [{"href": linkedin, "title": "Jane M. Smith | LinkedIn", "body": "Jane M. Smith at Acme"}]
+        person = AccountPerson("Jane Smith", "Acme")
+        hatz._profile_match = Mock(return_value=linkedin)
+
+        self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), linkedin)
+
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]

@@ -101,6 +101,11 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
     ))
     if _contains_normalized_phrase(text, normalized_name):
         return True
+    parts = normalized_name.split()
+    if len(parts) >= 2:
+        first, last = (re.escape(part) for part in (parts[0], parts[-1]))
+        if re.search(rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)", text):
+            return True
     compact_name = normalized_name.replace(" ", "")
     try:
         path = urlsplit(str(candidate.get("href") or "")).path
