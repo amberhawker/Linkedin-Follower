@@ -117,17 +117,17 @@ def _candidate_matches_person_name(candidate: dict, person_name: str) -> bool:
     normalized_name = _normalized_evidence_text(person_name)
     if not normalized_name:
         return False
-    text = _normalized_evidence_text(" ".join(
-        str(value or "") for value in (
-            candidate.get("title"), candidate.get("body"), candidate.get("href"), *candidate.get("aliases", []),
-        )
-    ))
-    if _contains_normalized_phrase(text, normalized_name):
+    texts = [
+        _normalized_evidence_text(str(value or ""))
+        for value in (candidate.get("title"), candidate.get("body"), candidate.get("href"), *candidate.get("aliases", []))
+    ]
+    if any(_contains_normalized_phrase(text, normalized_name) for text in texts):
         return True
     parts = normalized_name.split()
     if len(parts) >= 2:
         first, last = (re.escape(part) for part in (parts[0], parts[-1]))
-        if re.search(rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)", text):
+        pattern = rf"(?<!\w){first}\s+(?:\w+\s+){{0,2}}{last}(?!\w)"
+        if any(re.search(pattern, text) for text in texts):
             return True
     compact_name = normalized_name.replace(" ", "")
     segments = set()
@@ -374,10 +374,11 @@ class HatzAdapter:
             title = result.get("title", "(no title)")
             url = result.get("href", "(no url)")
             aliases = result.get("aliases") or []
-            if aliases:
-                url = f"{url} (aliases: {', '.join(aliases)})"
             snippet = result.get("body", "(no snippet)")
-            candidates_text += f"\n[{i}] Title: {title}\n    URL: {url}\n    Snippet: {snippet}\n"
+            candidates_text += f"\n[{i}] Title: {title}\n    URL: {url}\n"
+            if aliases:
+                candidates_text += f"    Aliases: {', '.join(aliases)}\n"
+            candidates_text += f"    Snippet: {snippet}\n"
 
         system_prompt = (
             f"You are a strict data-matching engine that identifies the correct personal {platform.name} account URL for one individual.\n"

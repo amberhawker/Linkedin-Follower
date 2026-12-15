@@ -179,6 +179,15 @@ class TestAccountLookup(TestCase):
 
         self.assertEqual(hatz.choose_account_profile(candidates, person, platform=LINKEDIN), TODD_LINKEDIN)
 
+
+    def test_identity_name_match_does_not_span_candidate_fields(self):
+        hatz = HatzAdapter.__new__(HatzAdapter)
+        candidates = [{"href": TODD_LINKEDIN, "title": "Jane Doe", "body": "John Smith at Acme"}]
+        person = AccountPerson("Jane Smith", "Acme")
+        hatz._profile_match = Mock(return_value=TODD_LINKEDIN)
+
+        self.assertIsNone(hatz.choose_account_profile(candidates, person, platform=LINKEDIN))
+
     def test_short_employer_names_count_as_exact_evidence(self):
         hatz = HatzAdapter.__new__(HatzAdapter)
         candidates = [{"href": TODD_LINKEDIN, "title": "Todd | LinkedIn", "body": "Todd at EY"}]
