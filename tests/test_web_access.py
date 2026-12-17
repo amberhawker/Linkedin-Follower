@@ -54,8 +54,9 @@ class TestWebAccess(TestCase):
         assertion = jwt.encode(payload, key or self.key, algorithm="RS256", headers={"kid": kid})
         return {**ORIGIN, "Cf-Access-Jwt-Assertion": assertion}
 
-    def app(self, *, execute=None, admins=(ADMIN,)):
-        return create_app(self.directory, password="", access=self.access, admins=admins, execute=execute)
+    def app(self, *, execute=None, admins=(ADMIN,), discover=None):
+        kwargs = {"discover": discover} if discover is not None else {}
+        return create_app(self.directory, password="", access=self.access, admins=admins, execute=execute, **kwargs)
 
     def test_assertion_is_required_for_all_http_routes(self):
         with TestClient(self.app()) as client:
@@ -234,6 +235,47 @@ class TestWebAccess(TestCase):
                 post(todd_next, "stop", todd)
 
         self.assertEqual(executions, [todd_first, amber_first, todd_next])
+
+    def test_people_searches_run_concurrently_per_user(self):
+        companies = []
+        release = Event()
+
+        async def discover(query, *, stop_check, progress):
+            companies.append(query.company)
+            await asyncio.to_thread(release.wait)
+            return [DiscoveredProfile(
+                query.company, "Acme", "Recruiter", f"https://www.linkedin.com/in/{query.company.lower()}/",
+            )]
+
+        todd, amber = self.headers(), self.headers(AMBER)
+        with TestClient(self.app(execute=AsyncMock(), discover=discover)) as client:
+            first = client.post("/api/discovery-jobs", headers=todd,
+                                json={"company": "Toddco", "roles": ["Recruiter"]})
+            self.assertEqual(first.status_code, 202)
+            second = client.post("/api/discovery-jobs", headers=amber,
+                                 json={"company": "Amberco", "roles": ["Recruiter"]})
+            self.assertEqual(second.status_code, 202)
+
+            deadline = time.monotonic() + 1
+            while len(companies) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(companies, ["Toddco", "Amberco"])
+            self.assertEqual(client.post("/api/discovery-jobs", headers=todd,
+                                         json={"company": "Again", "roles": ["Recruiter"]}).status_code, 409)
+
+            release.set()
+            jobs = {}
+            for key, headers, response in (("todd", todd, first), ("amber", amber, second)):
+                route = f"/api/discovery-jobs/{response.json()['id']}"
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    jobs[key] = client.get(route, headers=headers).json()
+                    if jobs[key]["state"] == "ready":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(jobs[key]["state"], "ready")
+            self.assertEqual(jobs["todd"]["run"]["owner"], TODD)
+            self.assertEqual(jobs["amber"]["run"]["owner"], AMBER)
 
     def test_access_starts_fresh_without_claiming_password_mode_data(self):
         legacy = RunState(self.directory)
