@@ -3,7 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from time import monotonic
 
-from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError
+from linkedin_follower.hatz import HatzProfileMatchError, HatzTransientProfileMatchError, merge_candidate_evidence
 from linkedin_follower.platforms import ALL_PLATFORMS, LINKEDIN, platform_choices, search_platforms
 from linkedin_follower.run_debug import debug, progress_log
 
@@ -44,15 +44,43 @@ class DiscoveredProfile:
     url: str
     platform: str = LINKEDIN.key
     seed_key: str | None = None
+    info: str = ""
 
     @property
     def person_key(self) -> str:
         return self.seed_key or f"{self.platform}:{self.url}"
 
 
+def person_search_queries(platform, name: str, context: str = "") -> tuple[str, ...]:
+    contextual = platform.search_query(name, context)
+    bare = platform.search_query(name, "")
+    return tuple(dict.fromkeys(query.strip() for query in (contextual, bare) if query.strip()))
+
+
+def iter_person_profile_batches(search, platform, name: str, context: str, stopped):
+    profiles = {}
+    seen_rows = set()
+    for query in person_search_queries(platform, name, context):
+        for candidates in search.iter_profile_batches(query, stopped, platform=platform):
+            changed = False
+            for candidate in candidates:
+                href = candidate.get("href") or ""
+                key = platform.profile_url(href) or href
+                row_key = (key, candidate.get("title") or "", candidate.get("body") or "")
+                if row_key in seen_rows:
+                    continue
+                seen_rows.add(row_key)
+                changed = True
+                if key in profiles:
+                    profiles[key] = merge_candidate_evidence(profiles[key], candidate)
+                else:
+                    profiles[key] = dict(candidate)
+            if changed:
+                yield query, list(profiles.values())
+
+
 def find_person_profile(search, hatz, platform, name, organization, stopped):
-    query = platform.search_query(name, organization)
-    for candidates in search.iter_profile_batches(query, stopped, platform=platform):
+    for _, candidates in iter_person_profile_batches(search, platform, name, organization, stopped):
         if stopped():
             break
         started = monotonic()
@@ -100,20 +128,15 @@ def company_candidates(search, options, role, stopped, stop_check, brave_pages):
 
 
 def cross_platform_match(search, verify, platform, seed, role, stopped):
-    query = platform.search_query(seed.name, seed.organization)
-    for batch in search.iter_profile_batches(query, stopped, platform=platform):
+    for _, batch in iter_person_profile_batches(search, platform, seed.name, seed.organization, stopped):
         progress_log("Hatz · checking up to %d candidate%s", len(batch), "" if len(batch) == 1 else "s")
-        for candidate in batch:
-            if stopped():
-                return None
-            url = platform.profile_url(candidate.get("href") or "")
-            if not url:
-                continue
-            match = verify(platform, candidate, role, url)
-            if match and not stopped():
-                name, title = match
-                if name.casefold() == seed.name.casefold():
-                    return DiscoveredProfile(name, seed.organization, title, url, platform.key, seed.person_key)
+        if stopped():
+            return None
+        match = verify(platform, batch, seed, role)
+        if match and not stopped():
+            name, title, url = match
+            if name.casefold() == seed.name.casefold():
+                return DiscoveredProfile(name, seed.organization, title, url, platform.key, seed.person_key)
     return None
 
 
@@ -127,14 +150,13 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
     stopped = stop_check or (lambda: False)
     brave_pages = {} if options.limit is None else None
 
-    def verify(platform, candidate, role, url):
+    def check(key, subject, verify_candidate, count=1):
         nonlocal searched, rejected
-        key = (role, platform.key, url)
-        searched += 1
+        searched += count
         try:
-            match = hatz.verify_company_profile(candidate, options.company, role, options.location, platform=platform)
+            match = verify_candidate()
         except HatzTransientProfileMatchError as exc:
-            debug("Hatz · skipped %s · %s", url, exc)
+            debug("Hatz · skipped %s · %s", subject, exc)
             unchecked.add(key)
             reason = "timed out" if "Timeout" in str(exc) else "temporarily unavailable"
             skipped = skips[reason] = skips.get(reason, 0) + 1
@@ -142,8 +164,28 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                 progress_log("Hatz %s · skipping candidate (%d skipped)", reason, skipped)
             return None
         unchecked.discard(key)
-        rejected += not match
+        rejected += count - bool(match)
         return match
+
+    def verify(platform, candidate, role, url):
+        key = (role, platform.key, url)
+        return check(key, url, lambda: hatz.verify_company_profile(
+            candidate, options.company, role, options.location, platform=platform,
+        ))
+
+    def verify_identity(platform, candidates, seed, role):
+        urls = dict.fromkeys(platform.profile_url(candidate.get("href") or "") for candidate in candidates)
+        key = ("identity", seed.person_key, platform.key)
+        evidence = " ".join(value for value in (seed.role or role, seed.info, options.location) if value)
+
+        def match_identity():
+            chosen = hatz.chud_ai(candidates, seed.name, seed.organization, info=evidence, platform=platform)
+            url = platform.profile_url(chosen or "")
+            if url is not None and url in urls:
+                return seed.name, seed.role or role, url
+            return None
+
+        return check(key, f"{len(candidates)} identity candidates", match_identity, count=len(candidates))
 
     for role in options.roles:
         if stopped():
@@ -172,7 +214,7 @@ def discover_profiles(search, hatz, options: CompanySearch, *, stop_check=None, 
                     group = people[profile.person_key]
                     if target.key in group:
                         continue
-                    related = cross_platform_match(search, verify, target, profile, role, stopped)
+                    related = cross_platform_match(search, verify_identity, target, profile, role, stopped)
                     if related:
                         related_key = (related.platform, related.url)
                         existing = matches.get(related_key)
