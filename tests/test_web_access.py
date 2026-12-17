@@ -54,8 +54,12 @@ class TestWebAccess(TestCase):
         assertion = jwt.encode(payload, key or self.key, algorithm="RS256", headers={"kid": kid})
         return {**ORIGIN, "Cf-Access-Jwt-Assertion": assertion}
 
-    def app(self, *, execute=None, admins=(ADMIN,), discover=None):
-        kwargs = {"discover": discover} if discover is not None else {}
+    def app(self, *, execute=None, admins=(ADMIN,), discover=None, discover_accounts=None):
+        kwargs = {}
+        if discover is not None:
+            kwargs["discover"] = discover
+        if discover_accounts is not None:
+            kwargs["discover_accounts"] = discover_accounts
         return create_app(self.directory, password="", access=self.access, admins=admins, execute=execute, **kwargs)
 
     def test_assertion_is_required_for_all_http_routes(self):
@@ -276,6 +280,57 @@ class TestWebAccess(TestCase):
                 self.assertEqual(jobs[key]["state"], "ready")
             self.assertEqual(jobs["todd"]["run"]["owner"], TODD)
             self.assertEqual(jobs["amber"]["run"]["owner"], AMBER)
+
+    def test_account_and_company_searches_run_concurrently_per_user(self):
+        started = []
+        release = Event()
+
+        async def discover(query, *, stop_check, progress):
+            started.append(("company", query.company))
+            await asyncio.to_thread(release.wait)
+            return [DiscoveredProfile(query.company, "Acme", "Recruiter", "https://www.linkedin.com/in/company-search/")]
+
+        async def discover_accounts(query, *, stop_check, progress):
+            started.append(("accounts", query.people[0].name))
+            await asyncio.to_thread(release.wait)
+            return [DiscoveredProfile(query.people[0].name, "Acme", "", "https://www.linkedin.com/in/account-search/")]
+
+        todd, amber = self.headers(), self.headers(AMBER)
+        with TestClient(self.app(execute=AsyncMock(), discover=discover,
+                                 discover_accounts=discover_accounts)) as client:
+            first = client.post("/api/discovery-jobs", headers=todd,
+                                json={"people": [{"name": "Todd Person", "organization": "Acme"}]})
+            self.assertEqual(first.status_code, 202)
+            second = client.post("/api/discovery-jobs", headers=amber,
+                                 json={"company": "Amberco", "roles": ["Recruiter"]})
+            self.assertEqual(second.status_code, 202)
+
+            try:
+                deadline = time.monotonic() + 1
+                while len(started) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(started, [("accounts", "Todd Person"), ("company", "Amberco")])
+                self.assertEqual(client.post("/api/discovery-jobs", headers=todd,
+                                             json={"company": "Again", "roles": ["Recruiter"]}).status_code, 409)
+                self.assertEqual(client.post("/api/discovery-jobs", headers=amber,
+                                             json={"people": [{"name": "Amber Person"}]}).status_code, 409)
+            finally:
+                release.set()
+
+            jobs = {}
+            for key, headers, response in (("todd", todd, first), ("amber", amber, second)):
+                route = f"/api/discovery-jobs/{response.json()['id']}"
+                deadline = time.monotonic() + 1
+                while time.monotonic() < deadline:
+                    jobs[key] = client.get(route, headers=headers).json()
+                    if jobs[key]["state"] == "ready":
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(jobs[key]["state"], "ready")
+            self.assertEqual((jobs["todd"]["kind"], jobs["todd"]["run"]["owner"]), ("accounts", TODD))
+            self.assertEqual((jobs["amber"]["kind"], jobs["amber"]["run"]["owner"]), ("company", AMBER))
+            self.assertIn("account_search", jobs["todd"]["run"]["options"])
+            self.assertIn("company_search", jobs["amber"]["run"]["options"])
 
     def test_access_starts_fresh_without_claiming_password_mode_data(self):
         legacy = RunState(self.directory)
