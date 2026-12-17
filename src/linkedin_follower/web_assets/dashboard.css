@@ -80,13 +80,15 @@ form, .column-fields { display: grid; gap: 16px; }
 .source-field { margin-bottom: 20px; }
 label { display: grid; gap: 7px; font-size: 12px; font-weight: 600; }
 .find-all { grid-template-columns: auto 1fr; align-items: center; min-height: 44px; cursor: pointer; }
-input, select, button { min-height: 42px; border: 1px solid var(--input-line); border-radius: 2px; padding: 9px 11px; font: inherit; }
-input, select { width: 100%; min-width: 0; background: var(--surface); color: inherit; font-size: 14px; }
+input, select, textarea, button { min-height: 42px; border: 1px solid var(--input-line); border-radius: 2px; padding: 9px 11px; font: inherit; }
+input, select, textarea { width: 100%; min-width: 0; background: var(--surface); color: inherit; font-size: 14px; }
+textarea { min-height: 130px; resize: vertical; }
+.field-help { margin-top: -8px; color: var(--muted); font-size: 12px; }
 .find-all input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--ink); }
-input:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--ink); }
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: var(--ink); }
 input[type="file"] { padding: 7px; font-size: 12px; }
 input::file-selector-button { border: 0; border-right: 1px solid var(--line); margin-right: 8px; padding: 4px 8px 4px 2px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
-input:disabled, select:disabled { background: var(--subtle); color: var(--muted); }
+input:disabled, select:disabled, textarea:disabled { background: var(--subtle); color: var(--muted); }
 details { font-size: 13px; }
 summary { width: fit-content; padding-block: 4px; color: var(--muted); cursor: pointer; }
 .column-fields { padding-top: 14px; }
@@ -111,7 +113,7 @@ button.primary:active:not(:disabled) { background: #414b40; }
 #start.primary:not(:disabled) { background: var(--accent); color: var(--ink); }
 button:disabled { background: #e8e9df; color: #717a6b; border-color: var(--line); cursor: not-allowed; }
 button[aria-pressed="true"] { background: var(--accent); border-color: var(--ink); color: var(--ink); }
-input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, .table:focus-visible {
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, .table:focus-visible {
     outline: 2px solid var(--accent-ink); outline-offset: 3px;
 }
 .actions, .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -187,7 +189,7 @@ tbody tr:hover { background: #f0f2e6; }
     .display { border-top: 1px solid var(--ink); }
     .wide.profiles-panel { grid-column: 1; }
     .run-actions { width: 100%; }
-    input, select { font-size: 16px; }
+    input, select, textarea { font-size: 16px; }
     button, #verbose { min-height: 44px; }
     summary, #export { padding-block: 12px; }
     th, td { padding: 10px 8px; }

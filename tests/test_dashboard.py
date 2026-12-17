@@ -174,6 +174,244 @@ class TestDashboard(TestCase):
         """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_account_search_submits_people_and_restores_account_history(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            const accountForm = get('account-search');
+            accountForm.elements = {platform: {value: 'all'}, people: {value: ''}};
+            const validPeople = ['Todd | Acme | recruiter, Toronto', 'Amber, Example, devrel, robotics', 'Smith, Jane |'].join(String.fromCharCode(10));
+            accountForm.values = {platform: 'all', people: validPeople};
+            const accountRun = {id: 'accounts', state: 'ready', people: 2, completed: 0, stopped_platforms: [],
+                options: {platform: 'all', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence', account_search: {platform: 'all', people: [
+                        {name: 'Todd', organization: 'Acme', info: 'recruiter'},
+                        {name: 'Amber', organization: 'Example', info: ''},
+                        {name: 'Smith, Jane', organization: '', info: ''},
+                    ]}}};
+            const requests = [];
+            const bodies = [];
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                FormData: class {
+                    constructor(form) { this.form = form; }
+                    get(key) { return this.form.values?.[key]; }
+                },
+                fetch: async (path, request) => {
+                    requests.push(path);
+                    if (request?.body) bodies.push(JSON.parse(request.body));
+                    return {ok: true, json: async () => path === '/api/runs'
+                        ? {active: null, runs: [accountRun]}
+                        : {id: 'job', state: 'empty', kind: 'accounts', searched: 2, profiles: [], platform: 'all'}};
+                },
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                get('source').value = 'accounts';
+                get('source').change();
+                accountForm.values.people = '';
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Enter at least one person.');
+                assert.equal(bodies.length, 0);
+                get('source').value = 'company';
+                get('source').change();
+                assert.equal(get('notice').textContent, '');
+                get('source').value = 'accounts';
+                get('source').change();
+
+                accountForm.values.people = validPeople;
+                accountForm.submit({preventDefault() {}});
+                await flush();
+                assert.deepEqual(bodies[0], {
+                    people: [
+                        {name: 'Todd', organization: 'Acme', info: 'recruiter, Toronto'},
+                        {name: 'Amber', organization: 'Example', info: 'devrel, robotics'},
+                        {name: 'Smith, Jane', organization: '', info: ''},
+                    ],
+                    platform: 'all',
+                });
+                assert.equal(get('notice').textContent, 'No matching accounts found.');
+                assert.equal(get('run-state').textContent, 'No matches');
+                assert.equal(get('account-search').hidden, false);
+                assert.equal(get('find-accounts').hidden, false);
+                assert.equal(get('company-search').hidden, true);
+
+                accountForm.values.people = '   ';
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Enter at least one person.');
+                assert.equal(bodies.length, 1);
+
+                accountForm.values.people = ['Todd', '| Acme'].join(String.fromCharCode(10));
+                accountForm.submit({preventDefault() {}});
+                assert.equal(get('notice').textContent, 'Line 2 needs a name before the first comma or pipe.');
+                assert.equal(bodies.length, 1);
+
+                get('history').value = accountRun.id;
+                await get('history').onchange();
+                await flush();
+                assert.equal(get('source').value, 'accounts');
+                assert.equal(accountForm.elements.people.value,
+                    ['Todd | Acme | recruiter', 'Amber | Example', 'Smith, Jane |'].join(String.fromCharCode(10)));
+                assert.equal(get('discovery-start-note').hidden, false);
+                assert.equal(get('export-sheet').hidden, false);
+                assert.equal(get('export-sheet').href, '/api/runs/accounts/results.xlsx');
+
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'run', run: accountRun, active: null})});
+                assert.equal(get('start').disabled, false);
+                vm.runInContext(`showDiscovery({id: 'company-job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+                get('source').value = 'workbook';
+                get('source').change();
+                await flush();
+                connections.at(-1).onmessage({data: JSON.stringify({type: 'run', run: accountRun, active: null})});
+                assert.equal(get('start').disabled, true);
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(get('start').disabled, false);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_switching_search_kinds_keeps_selected_run_live(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}, submit: get('find-accounts')};
+            const previous = {id: 'previous', state: 'running', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                fetch: async () => ({ok: true, json: async () => ({
+                    active: previous.state === 'running' ? previous.id : null,
+                    runs: [previous],
+                })}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                const live = connections[0];
+                assert.equal(get('history').value, previous.id);
+                vm.runInContext(`showDiscovery({id: 'job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(live.closed, undefined);
+                assert.equal(get('history').value, previous.id);
+                assert.equal(get('find-accounts').disabled, true);
+
+                previous.state = 'finished';
+                live.onmessage({data: JSON.stringify({type: 'run', run: previous, active: null})});
+                await flush();
+                assert.equal(get('find-accounts').disabled, false);
+                assert.equal(connections.length, 1);
+
+                get('source').value = 'company';
+                get('source').change();
+                await flush();
+                assert.equal(live.closed, true);
+                assert.equal(get('history').value, '');
+                assert.equal(get('run-state').textContent, 'No matches');
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_switching_search_kind_disables_start_for_selected_workbook(self):
+        result = subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const fs = require('node:fs');
+            const vm = require('node:vm');
+            const nodes = Object.create(null);
+            const get = id => nodes[id] ??= {
+                addEventListener(type, listener) { this[type] = listener; },
+                setAttribute() {}, replaceChildren() {}, add() {},
+                getContext: () => ({clearRect() {}}),
+                elements: {}, value: '',
+            };
+            get('setup').elements = Object.fromEntries(
+                ['platform', 'organization_column', 'skip_columns', 'stop_column'].map(key => [key, {}]));
+            get('company-search').elements = Object.fromEntries(
+                ['platform', 'company', 'roles', 'location', 'limit', 'find_all'].map(key => [key, {}]));
+            get('account-search').elements = {platform: {value: 'all'}, people: {value: ''}};
+            const ready = {id: 'ready', state: 'ready', people: 1, completed: 0, stopped_platforms: [],
+                options: {platform: 'linkedin', organization_column: 'Organization', skip_columns: ['Phone'],
+                    stop_column: 'Data Confidence'}};
+            const connections = [];
+            const context = vm.createContext({
+                document: {getElementById: get, createElement: () => ({})}, Option: class {}, URL,
+                location: {href: 'http://localhost/', protocol: 'http:'},
+                WebSocket: class {
+                    constructor() { connections.push(this); }
+                    close() { this.closed = true; }
+                },
+                fetch: async () => ({ok: true, json: async () => ({active: null, runs: [ready]})}),
+            });
+            vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+            const tick = () => new Promise(resolve => setImmediate(resolve));
+            const flush = async () => { for (let index = 0; index < 5; index++) await tick(); };
+            (async () => {
+                await flush();
+                vm.runInContext(`showDiscovery({id: 'job', state: 'empty', kind: 'company', platform: 'linkedin',
+                    searched: 2, rejected: 0, profiles: [], log: []})`, context);
+                get('history').value = ready.id;
+                await get('history').onchange();
+                await flush();
+                assert.equal(get('start').disabled, false);
+
+                get('source').value = 'accounts';
+                get('source').change();
+                await flush();
+                assert.equal(connections[0].closed, undefined);
+                assert.equal(get('history').value, ready.id);
+                assert.equal(get('start').disabled, true);
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, str(ASSETS / "dashboard.js")], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_dashboard_discovery_running_status(self):
         result = subprocess.run(["node", "-e", """
             const assert = require('node:assert/strict');
