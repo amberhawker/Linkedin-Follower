@@ -206,18 +206,22 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         return run
 
     def run_view(current, run, owner):
+        active = current.active_run(run["id"]) is not None
         if access is None:
-            return {key: value for key, value in run.items() if key != "owner"}
-        view = {**run, "queue_position": current.queue_position(run["id"])}
+            view = {key: value for key, value in run.items() if key != "owner"}
+            view["active"] = active
+            return view
+        view = {
+            **run,
+            "queue_position": current.queue_position(run["id"]),
+            "active": active,
+        }
         if run["owner"] == owner:
             return {**view, "owned": True}
         return {**view, "owned": False, "options": {"platform": run["options"]["platform"]}}
 
     def active_for(current, owner):
-        active = current.store.get(current.run_id) if current.run_id else None
-        if active and (active["owner"] == owner or (owner in admins and active["owner"] is not None)):
-            return active["id"]
-        return None
+        return current.active_for_owner(owner)
 
     @app.middleware("http")
     async def protect(request, call_next):
@@ -427,7 +431,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         current = manager(request)
         owner = owner_of(request)
         run = run_for(current, run_id, owner)
-        if run["state"] != "ready" or (access is None and current.run_id):
+        if run["state"] != "ready" or (access is None and current.active_for_owner(None)):
             raise HTTPException(409, "Only one run may be active, and a saved run can only start once.")
         current.start(run, allow_queue=access is not None)
         return run_view(current, current.store.get(run_id), owner)
@@ -439,8 +443,8 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
         run = run_for(current, run_id, owner, administer=True)
         if run["state"] == "queued":
             current.cancel_queued(run_id)
-        elif current.run_id == run_id:
-            current.stop()
+        elif current.active_run(run_id) is not None:
+            current.stop(run_id)
         else:
             raise HTTPException(409, "That run is not active.")
         return run_view(current, current.store.get(run_id), owner)
@@ -532,7 +536,7 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                 if last_run != (run, active):
                     last_run = (run, active)
                     await socket.send_json({"type": "run", "run": run, "active": active})
-                frame = current.frame if current.run_id == run_id and current.frame else None
+                frame = current.frame_for(run_id)
                 if frame is not last_frame:
                     last_frame = frame
                     await socket.send_json(frame if frame else {"type": "frame_clear"})
@@ -548,8 +552,8 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
                     verbose = event.get("enabled") is True
                     changed.set()
                     continue
-                live = current.live
-                if not isinstance(event, dict) or current.run_id != run_id or live is None:
+                live = current.live_for(run_id)
+                if not isinstance(event, dict) or current.active_run(run_id) is None or live is None:
                     continue
                 match event.get("type"):
                     case "control":
@@ -575,8 +579,8 @@ def create_app(state_dir, *, password, execute, default_platform=LINKEDIN.key, d
             pass
         finally:
             current.listeners.discard(changed)
-            if current.run_id == run_id and current.live is not None:
-                current.live.control(socket, False)
+            if (live := current.live_for(run_id)) is not None:
+                live.control(socket, False)
             for task in tasks:
                 task.cancel()
             with CancelScope(shield=True):

@@ -67,6 +67,45 @@ class TestChromeStartup(IsolatedAsyncioTestCase):
         stagehand.close.assert_awaited_once()
         self.assertTrue(any("Stagehand ready" in line for line in logs.output))
 
+    async def test_concurrent_chrome_sessions_reserve_distinct_ports(self):
+        first_profile = Path(self.enterContext(TemporaryDirectory()))
+        second_profile = Path(self.enterContext(TemporaryDirectory()))
+        browser = SimpleNamespace(close=AsyncMock())
+        stagehand = SimpleNamespace(close=AsyncMock())
+        starts = []
+        release = asyncio.Event()
+        port_selections = iter([8321, 8321, 8322])
+
+        async def spawn(*args, **kwargs):
+            starts.append(args)
+            if len(starts) == 1:
+                await release.wait()
+            return Mock()
+
+        async def session(profile):
+            async with chrome_session(profile):
+                pass
+
+        with patch("linkedin_follower.setup._find_chrome_path", return_value="chrome"), \
+             patch("linkedin_follower.setup._resolve_chrome_port", lambda requested: next(port_selections)), \
+             patch("linkedin_follower.setup.asyncio.create_subprocess_exec", spawn), \
+             patch("linkedin_follower.setup._wait_for_chrome", AsyncMock()), \
+             patch("linkedin_follower.setup._close_chrome_process", AsyncMock()), \
+             patch("linkedin_follower.setup.local_browser.connect", AsyncMock(return_value=browser)), \
+             patch("linkedin_follower.setup.Stagehand.create", AsyncMock(return_value=stagehand)):
+            first = asyncio.create_task(session(first_profile))
+            second = asyncio.create_task(session(second_profile))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            self.assertEqual(len(starts), 2)
+            release.set()
+            await asyncio.gather(first, second)
+        ports = [
+            int(next(arg.rsplit("=", 1)[1] for arg in args if arg.startswith("--remote-debugging-port=")))
+            for args in starts
+        ]
+        self.assertEqual(sorted(ports), [8321, 8322])
+
     async def test_stagehand_close_timeout_still_closes_the_browser(self):
         profile = Path(self.enterContext(TemporaryDirectory()))
         browser = SimpleNamespace(close=AsyncMock())

@@ -151,6 +151,7 @@ class TestWebAccess(TestCase):
                                  {"runs": [], "active": None, "multi_user": True})
                 admin_run = client.get("/api/runs", headers=admin).json()["runs"][0]
                 self.assertEqual((admin_run["owner"], admin_run["state"], admin_run["owned"]), (TODD, "running", False))
+                self.assertIs(admin_run["active"], True)
                 self.assertEqual(admin_run["options"], {"platform": "linkedin"})
                 self.assertEqual(client.get(f"{route}/results.csv", headers=todd).status_code, 200)
                 for headers in (amber, admin):
@@ -177,42 +178,62 @@ class TestWebAccess(TestCase):
             self.assertEqual(client.get(route, headers=self.headers(ADMIN)).status_code, 404)
             self.assertEqual(client.get(route).status_code, 401)
 
-    def test_global_queue_is_fifo_and_owners_can_cancel(self):
+    def test_users_run_concurrently_and_owner_queues_are_fifo(self):
         executions = []
 
         async def execute(path, options, stop, on_status, live, *, owner):
             executions.append(path.stem)
+            live.frame({"type": "frame", "jpeg": owner})
             await stop.wait()
             return RunResult(stop_reason="cancelled")
 
         todd, amber = self.headers(), self.headers(AMBER)
         with TestClient(self.app(execute=execute)) as client:
-            running, next_run, cancelled, last = (self.upload(client, headers) for headers in (todd, amber, amber, todd))
+            todd_first, amber_first, amber_cancelled, todd_next = (
+                self.upload(client, headers) for headers in (todd, amber, amber, todd)
+            )
 
             def post(run_id, action, headers):
                 response = client.post(f"/api/runs/{run_id}/{action}", headers=headers)
                 self.assertEqual(response.status_code, 202)
                 return response.json()
 
-            self.assertEqual(post(running, "start", todd)["state"], "running")
-            for position, run_id, headers in ((1, next_run, amber), (2, cancelled, amber), (3, last, todd)):
-                entry = post(run_id, "start", headers)
-                self.assertEqual((entry["state"], entry["queue_position"]), ("queued", position))
-            self.assertEqual(client.post(f"/api/runs/{cancelled}/stop", headers=todd).status_code, 404)
-            self.assertEqual(post(cancelled, "stop", amber)["state"], "cancelled")
-            first_queue = client.get("/api/runs", headers=todd).json()["runs"][0]
-            self.assertEqual((first_queue["id"], first_queue["queue_position"]), (last, 2))
+            self.assertEqual(post(todd_first, "start", todd)["state"], "running")
+            self.assertEqual(post(amber_first, "start", amber)["state"], "running")
+            self.assertEqual(client.get("/api/runs", headers=todd).json()["active"], todd_first)
+            self.assertEqual(client.get("/api/runs", headers=amber).json()["active"], amber_first)
 
-            for previous, upcoming, previous_owner, owner in (
-                (running, next_run, todd, amber), (next_run, last, amber, todd),
-            ):
-                with client.websocket_connect(f"/ws/{upcoming}", headers=owner) as socket:
-                    self.assertEqual(socket.receive_json()["run"]["state"], "queued")
-                    post(previous, "stop", previous_owner)
-                    while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "running":
-                        pass
-            post(last, "stop", todd)
-        self.assertEqual(executions, [running, next_run, last])
+            entry = post(amber_cancelled, "start", amber)
+            self.assertEqual((entry["state"], entry["queue_position"]), ("queued", 1))
+            entry = post(todd_next, "start", todd)
+            self.assertEqual((entry["state"], entry["queue_position"]), ("queued", 1))
+            self.assertEqual(client.post(f"/api/runs/{amber_cancelled}/stop", headers=todd).status_code, 404)
+            self.assertEqual(post(amber_cancelled, "stop", amber)["state"], "cancelled")
+            queued = client.get("/api/runs", headers=todd).json()["runs"][0]
+            self.assertEqual((queued["id"], queued["queue_position"]), (todd_next, 1))
+
+            with client.websocket_connect(f"/ws/{todd_first}", headers=todd) as todd_socket, \
+                    client.websocket_connect(f"/ws/{amber_first}", headers=amber) as amber_socket:
+                self.assertEqual(todd_socket.receive_json()["run"]["state"], "running")
+                self.assertEqual(todd_socket.receive_json(), {"type": "frame", "jpeg": TODD})
+                self.assertEqual(amber_socket.receive_json()["run"]["state"], "running")
+                self.assertEqual(amber_socket.receive_json(), {"type": "frame", "jpeg": AMBER})
+
+                post(amber_first, "stop", amber)
+                while (event := amber_socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
+                    pass
+                self.assertIsNone(client.get("/api/runs", headers=amber).json()["active"])
+
+                post(todd_first, "stop", todd)
+                while (event := todd_socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
+                    pass
+
+            with client.websocket_connect(f"/ws/{todd_next}", headers=todd) as socket:
+                while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "running":
+                    pass
+                post(todd_next, "stop", todd)
+
+        self.assertEqual(executions, [todd_first, amber_first, todd_next])
 
     def test_access_starts_fresh_without_claiming_password_mode_data(self):
         legacy = RunState(self.directory)

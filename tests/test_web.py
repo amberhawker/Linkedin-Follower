@@ -309,7 +309,8 @@ class TestWeb(TestCase):
         run_id = self.upload()
         second_id = self.upload()
         with self.client.websocket_connect(f"/ws/{run_id}", headers=ORIGIN) as socket:
-            self.assertEqual(socket.receive_json()["run"]["state"], "ready")
+            first = socket.receive_json()["run"]
+            self.assertEqual((first["state"], first["active"]), ("ready", False))
             self.assertEqual(self.client.post(f"/api/runs/{run_id}/start").status_code, 202)
             self.assertEqual(self.client.post(f"/api/runs/{second_id}/start").status_code, 409)
             while (event := socket.receive_json())["type"] != "status":
@@ -318,6 +319,7 @@ class TestWeb(TestCase):
             self.assertEqual(event["status"], "followed")
             while (event := socket.receive_json())["type"] != "run" or event["run"]["completed"] != 1:
                 pass
+            self.assertIs(event["run"]["active"], True)
             self.assertEqual(self.client.post(f"/api/runs/{run_id}/stop").status_code, 202)
             while (event := socket.receive_json())["type"] != "run" or event["run"]["state"] != "cancelled":
                 pass

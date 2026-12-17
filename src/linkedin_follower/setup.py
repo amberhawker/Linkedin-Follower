@@ -24,6 +24,21 @@ from linkedin_follower.state import RunState
 logger = logging.getLogger(__name__)
 
 STAGEHAND_CLOSE_TIMEOUT_SECONDS = 10
+CHROME_PORT_LOCK = asyncio.Lock()
+CHROME_PORT_RESERVATIONS = set()
+
+
+async def reserve_chrome_port():
+    async with CHROME_PORT_LOCK:
+        while True:
+            port = _resolve_chrome_port(None)
+            if port not in CHROME_PORT_RESERVATIONS:
+                CHROME_PORT_RESERVATIONS.add(port)
+                return port
+
+
+async def release_chrome_port(port):
+    CHROME_PORT_RESERVATIONS.discard(port)
 
 
 class LoginRequiredError(RuntimeError):
@@ -106,7 +121,8 @@ async def chrome_session(profile_dir, chrome_path=None, *, headless=False, model
                     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
                     executable = _find_chrome_path(str(chrome_path.expanduser().resolve()) if chrome_path else None)
                     options = LocalBrowserLaunchOptions(headless=headless, args=["--disable-search-engine-choice-screen"])
-                    port = _resolve_chrome_port(None)
+                    port = await reserve_chrome_port()
+                    stack.push_async_callback(release_chrome_port, port)
                     flags = _local_browser_flags(options, port=port, user_data_dir=profile,
                                                  disable_sandbox=_should_disable_chromium_sandbox(options))
                     process = await asyncio.create_subprocess_exec(
